@@ -6,9 +6,10 @@ import { homeDir } from '../../src/core/paths.js';
 import { MemorySecretStore } from '../../src/core/secrets.js';
 import type { ActionRequest } from '../../src/core/types.js';
 import { RunController } from '../../src/daemon/run.js';
-import { approved, click, code, isolateHome, options, plan, recorded, SECRET, setup, tempDir } from './helpers.js';
+import { approved, click, code, isolateHome, options, plan, recorded, SECRET, setup, tempDir, unreadable } from './helpers.js';
 
 isolateHome();
+const UNKNOWN = '브라우저에서 오류가 났습니다';
 const goto = (url: string): ActionRequest => ({ caseId: '1', step: 0, say: '이동', kind: 'goto', url });
 
 describe('오류 문구는 받은 글을 되돌려 주지 않는다', () => {
@@ -68,7 +69,8 @@ describe('주소와 비밀값이 섞인 글', () => {
     engine.checkResult = { ok: false, actual: `주소는 ${engine.url}` };
     expect(await run.check('1', 0)).toMatchObject({ actual: '주소는 http://127.0.0.1/?p=‹hash›' });
     engine.performError = new Error(`${engine.url} 로 가지 못함`);
-    await run.act(click);
+    expect((await run.act(click)).error).toBe(UNKNOWN);
+    expect(run.view().cases[0]!.actions.at(-1)!.detail).toBe('http://127.0.0.1/?p=‹hash› 로 가지 못함');
     expect(recorded()).not.toContain('Summer');
   });
 
@@ -124,7 +126,7 @@ describe('비밀값을 읽지 못할 때', () => {
 
   it('앞뒤에 공백이 붙은 채 저장된 값이 있으면 기록하지 않는다', async () => {
     const { run, engine, secrets } = approved();
-    vi.spyOn(secrets, 'get').mockReturnValue(padded);
+    unreadable(secrets, padded);
     await expect(run.act(click)).rejects.toThrow(/열쇠 보관함/);
     await expect(run.act({ ...click, kind: 'fill', secretName: 'qa-password' })).rejects.toThrow(/열쇠 보관함/);
     expect(engine.calls).toEqual([]);
@@ -133,7 +135,7 @@ describe('비밀값을 읽지 못할 때', () => {
   it.each(['오류', '없음'])('하나를 읽지 못해도(%s) 나머지는 화면에서 가린다', (how) => {
     setup().run.submitPlan({ ...plan, title: 'LateSecret1' });
     const secrets = {
-      names: () => ['locked', 'late'],
+      list: () => ['locked', 'late'].map((name) => ({ name, hosts: [], stamp: '1' })),
       get: (name: string) => {
         if (name === 'late') return 'LateSecret1';
         if (how === '오류') throw new Error('잠김');
@@ -149,7 +151,7 @@ describe('비밀값을 읽지 못할 때', () => {
     const { run } = setup();
     run.submitPlan(plan);
     run.returnPlan('값은 LateSecret1');
-    const locked = { names: () => ['late'], get: () => undefined, set() {}, remove() {} };
+    const locked = { list: () => [{ name: 'late', hosts: [], stamp: '1' }], get: () => undefined, set() {}, remove() {} };
     await expect(RunController.restore({ ...options(), secrets: locked }).waitPlan(0)).rejects.toThrow(/열쇠 보관함/);
     const late = new MemorySecretStore();
     late.set('late', 'LateSecret1');
@@ -169,7 +171,7 @@ describe('주행 설정', () => {
     const o = options();
     if (how === '되살린 주행') setup();
     const ownPorts = [4555];
-    const run = new RunController({ ...o, ownPorts });
+    const run = how === '되살린 주행' ? RunController.restore({ ...o, ownPorts }) : new RunController({ ...o, ownPorts });
     run.approve(run.submitPlan(plan).revision);
     o.config.hosts.push('evil.example');
     ownPorts.pop();

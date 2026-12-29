@@ -1,5 +1,5 @@
 import type {
-  ActionRequest, BlockReason, CaseResult, Expectation, Judge, Phase, Plan, PlanCase, ProgramCheck, RunConfig, RunEvent, Shot, Verdict,
+  ActionRequest, BlockReason, CaseResult, DialogNotice, Expectation, Judge, Phase, Plan, PlanCase, ProgramCheck, RunConfig, RunEvent, Shot, StopReason, Verdict,
 } from './types.js';
 
 /** 판정 한 번 */
@@ -39,6 +39,10 @@ export interface ActionView extends Shot {
   /** 막혔지만 입력은 나갔음(누른 뒤의 이동이 막힘) */
   inputSent?: true;
   error?: string;
+  /** 브라우저가 낸 오류의 원문(가린 것) */
+  detail?: string;
+  /** 넣은 뒤 칸에 든 값이 넣은 글과 다름. 사이트가 모양을 바꿨거나 받지 않은 것이다 */
+  valueMatched?: false;
   url?: string;
 }
 
@@ -66,7 +70,7 @@ export interface Failure {
   text: string;
   /** 기대 결과의 번호 */
   index?: number;
-  /** 오류, 실제 값, 또는 판정의 이유 */
+  /** 오류의 원문, 실제 값, 또는 판정의 이유 */
   detail?: string;
   /** 같은 계획에서 다시 확인해 통과로 바뀜 */
   passedLater?: true;
@@ -98,6 +102,8 @@ export interface RunView {
   config: RunConfig;
   startedAt: string;
   phase: Phase;
+  /** 사람이 멈춘 것이 아니면 그 까닭 */
+  stopReason?: StopReason;
   /** 마지막으로 제출된 계획의 번호 */
   planRevision: number;
   /** 지금 따르는, 승인된 계획의 번호. 없으면 0 */
@@ -111,6 +117,9 @@ export interface RunView {
   humanTurns: HumanTurn[];
   agentNote?: string;
   blockedNavigations: { at: string; url: string }[];
+  dialogs: ({ at: string } & DialogNotice)[];
+  /** 상한을 넘어 기록하지 않은 대화 상자가 더 있음 */
+  dialogsOmitted?: true;
   cases: CaseView[];
   progress: { casesDone: number; casesTotal: number; percent: number; actionsDone: number };
 }
@@ -184,9 +193,12 @@ export function reduce(events: RunEvent[]): RunView {
   let pending: (Plan & { revision: number }) | undefined;
   let returnMemo: string | undefined;
   let agentNote: string | undefined;
+  let stopReason: StopReason | undefined;
   let cases: CaseState[] = [];
   const humanTurns: HumanTurn[] = [];
   const blockedNavigations: { at: string; url: string }[] = [];
+  const dialogs: RunView['dialogs'] = [];
+  let dialogsOmitted = false;
   const actions: ActionView[] = [];
   const failedChecks: Failure[] = [];
   /** 계획의 번호와 케이스 번호 → 그때의 제목 */
@@ -207,6 +219,7 @@ export function reduce(events: RunEvent[]): RunView {
     switch (e.type) {
       case 'run_started':
       case 'plan_rejected':
+      case 'engine_failed':
         break;
       case 'plan_submitted':
         planRevision = e.revision;
@@ -235,17 +248,17 @@ export function reduce(events: RunEvent[]): RunView {
         break;
       case 'action_done': {
         const action = actionOf(e.actionId);
-        if (action) Object.assign(action, { status: e.ok ? 'done' : 'failed', error: e.error, url: e.url, ...shotOf(e) });
+        if (action) Object.assign(action, { status: e.ok ? 'done' : 'failed', error: e.error, detail: e.detail, valueMatched: e.valueMatched, url: e.url, ...shotOf(e) });
         break;
       }
       case 'action_blocked': {
         const action = actionOf(e.actionId);
-        if (action) Object.assign(action, { status: 'blocked', blockedReason: e.reason, inputSent: e.inputSent, error: e.error });
+        if (action) Object.assign(action, { status: 'blocked', blockedReason: e.reason, inputSent: e.inputSent, detail: e.detail });
         break;
       }
       case 'action_interrupted': {
         const action = actionOf(e.actionId);
-        if (action) Object.assign(action, { status: 'interrupted', blockedReason: e.reason, error: e.error });
+        if (action) Object.assign(action, { status: 'interrupted', blockedReason: e.reason, detail: e.detail });
         break;
       }
       case 'check_done': {
@@ -278,6 +291,12 @@ export function reduce(events: RunEvent[]): RunView {
       case 'navigation_blocked':
         blockedNavigations.push({ at: e.at, url: e.url });
         break;
+      case 'dialog_handled':
+        dialogs.push({ at: e.at, ...e.dialog });
+        break;
+      case 'dialogs_omitted':
+        dialogsOmitted = true;
+        break;
       case 'human_requested':
         humanTurns.push({ ask: e.ask, startedAt: e.at });
         phase = 'human_turn';
@@ -296,6 +315,7 @@ export function reduce(events: RunEvent[]): RunView {
         break;
       case 'stopped':
         interruptPending();
+        stopReason = e.reason;
         phase = 'stopped';
         break;
       case 'agent_done':
@@ -318,7 +338,7 @@ export function reduce(events: RunEvent[]): RunView {
       caseId: a.request.caseId,
       caseTitle: titles.get(`${a.revision}/${a.request.caseId}`)!,
       text: a.request.say,
-      detail: a.error,
+      detail: a.detail ?? a.error,
     }));
   const failures = [
     ...actionsThat('failed').map((a): Failure => ({ ...a, kind: 'action' })),
@@ -336,6 +356,7 @@ export function reduce(events: RunEvent[]): RunView {
     config: first.config,
     startedAt: first.at,
     phase,
+    ...(stopReason ? { stopReason } : {}),
     planRevision,
     approvedRevision,
     pendingPlan: pending && {
@@ -349,6 +370,8 @@ export function reduce(events: RunEvent[]): RunView {
     humanTurns,
     agentNote,
     blockedNavigations,
+    dialogs,
+    ...(dialogsOmitted ? { dialogsOmitted } : {}),
     cases: views,
     progress: {
       casesDone,

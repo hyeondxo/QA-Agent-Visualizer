@@ -1,11 +1,12 @@
 import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
+import { EventLog } from '../../src/core/events.js';
 import { runDir } from '../../src/core/paths.js';
 import type { Plan } from '../../src/core/types.js';
 import { RunController } from '../../src/daemon/run.js';
 import { StoppedError } from '../../src/engine/engine.js';
-import { approved, click, code, isolateHome, options, plan, recorded, SECRET, setup, sleep } from './helpers.js';
+import { approved, click, code, isolateHome, options, plan, recorded, SECRET, setup, sleep, unreadable } from './helpers.js';
 
 isolateHome();
 
@@ -118,8 +119,8 @@ describe('입력이 나간 뒤의 일은 막힘으로 적지 않는다', () => {
       else run.stop();
       throw new Error('진짜 실패');
     };
-    expect(await run.act(click, { signal: agent.signal })).toMatchObject({ ok: false, error: '진짜 실패' });
-    expect(run.view().cases[0]).toMatchObject({ result: 'fail', actions: [{ status: 'failed', error: '진짜 실패' }] });
+    expect(await run.act(click, { signal: agent.signal })).toMatchObject({ ok: false, error: '브라우저에서 오류가 났습니다' });
+    expect(run.view().cases[0]).toMatchObject({ result: 'fail', actions: [{ status: 'failed', detail: '진짜 실패' }] });
     expect(types()).not.toContain('action_blocked');
   });
 
@@ -130,31 +131,33 @@ describe('입력이 나간 뒤의 일은 막힘으로 적지 않는다', () => {
     let typed = 0;
     engine.perform = async (_req, o) => {
       for (let i = 0; i < 5; i++) {
-        o.beforeInput();
+        o.beforeInput('');
         if (++typed < 3) continue;
         if (how === '취소') agent.abort();
         else run.stop();
       }
+      return {};
     };
     await expect(run.act(click, { signal: agent.signal })).rejects.toEqual(code(reason));
     expect(typed).toBe(3);
     expect(run.view().cases[0]!.actions[0]).toMatchObject({ status: 'interrupted', blockedReason: reason });
-    expect(run.view().cases[0]!.actions[0]!.error).toBeUndefined();
+    expect(run.view().cases[0]!.actions[0]!.detail).toBeUndefined();
   });
 
   it('도중에 끊긴 액션에 엔진의 오류가 있으면 가려서 남긴다', async () => {
     const { run, engine } = approved();
     engine.perform = async (_req, o) => {
-      o.beforeInput();
+      o.beforeInput('');
       run.stop();
       try {
-        o.beforeInput();
+        o.beforeInput('');
       } catch {
         throw new Error(`글자 넣기 실패 ${SECRET}`);
       }
+      return {};
     };
     await expect(run.act(click)).rejects.toEqual(code('stopped'));
-    expect(run.view().cases[0]!.actions[0]).toMatchObject({ status: 'interrupted', error: '글자 넣기 실패 ‹qa-password›' });
+    expect(run.view().cases[0]!.actions[0]).toMatchObject({ status: 'interrupted', detail: '글자 넣기 실패 ‹qa-password›' });
     expect(recorded()).not.toContain(SECRET);
   });
 
@@ -167,14 +170,14 @@ describe('입력이 나간 뒤의 일은 막힘으로 적지 않는다', () => {
       throw new Error(`요소를 찾지 못함 ${SECRET}`);
     };
     await expect(run.act(click, { signal: agent.signal })).rejects.toEqual(code(reason));
-    expect(run.view().cases[0]!.actions[0]).toMatchObject({ status: 'blocked', blockedReason: reason, error: '요소를 찾지 못함 ‹qa-password›' });
+    expect(run.view().cases[0]!.actions[0]).toMatchObject({ status: 'blocked', blockedReason: reason, detail: '요소를 찾지 못함 ‹qa-password›' });
     expect(recorded()).not.toContain(SECRET);
   });
 
   it('비밀값을 읽지 못해도 끊긴 것은 오류 글 없이 기록된다', async () => {
     const { run, engine, secrets } = approved();
     engine.onPerform = () => {
-      vi.spyOn(secrets, 'get').mockReturnValue(undefined);
+      unreadable(secrets);
       run.stop();
       throw new Error(`요소를 찾지 못함 ${SECRET}`);
     };
@@ -226,26 +229,19 @@ describe('죽었다 살아난 주행', () => {
     expect(RunController.restore(options()).view().phase).toBe('awaiting_plan');
   });
 
-  it('옛 사람 차례의 답을 새 요청의 답으로 다시 쓰지 않는다', async () => {
-    const { run } = approved();
-    await run.requestHuman('로그인');
-    run.humanAnswer('done');
-    await run.waitHuman(0);
-    run.submitPlan(plan);
-    const again = new RunController(options());
-    again.approve(2);
-    await again.requestHuman('로그인');
-    expect(await again.waitHuman(0)).toEqual({ status: 'waiting' });
-    expect(again.view().humanTurns).toHaveLength(2);
+  it('있는 기록은 restore로만 열린다', () => {
+    setup();
+    expect(() => new RunController(options())).toThrow(/되살리는 길/);
+    expect(() => RunController.restore({ ...options(), log: new EventLog(join(runDir('r2'), 'events.jsonl')) })).toThrow(/되살릴 기록이 없습니다/);
+    expect(RunController.restore(options()).view().phase).toBe('awaiting_plan');
   });
 
-  it('아직 전하지 못한 답은 다시 청하지 않고 받는다', async () => {
-    const { run } = approved();
-    await run.requestHuman('로그인');
-    run.humanAnswer('done');
-    const again = new RunController(options());
-    await again.requestHuman('로그인');
-    expect(await again.waitHuman(0)).toEqual({ status: 'answered', outcome: 'done' });
+  it('다시 시작돼 멈춘 것임을 사람과 에이전트가 알 수 있다', async () => {
+    approved();
+    const again = RunController.restore(options());
+    expect(again.view()).toMatchObject({ phase: 'stopped', stopReason: 'restarted' });
+    await expect(again.act(click)).rejects.toThrow(/다시 시작/);
+    await expect(RunController.restore(options()).act(click)).rejects.toThrow(/다시 시작/);
   });
 
   it('살아 있는 주행에서도 계획서를 다시 내면 앞의 답은 끝난 것이다', async () => {

@@ -1,0 +1,253 @@
+import type { ElementHandle, Frame, Page } from 'playwright';
+import type { ActionRequest } from '../core/types.js';
+import { bounded, engineError, EngineError, PausedError, StoppedError } from './errors.js';
+import type { PerformOptions, PerformResult, UploadFile } from './engine.js';
+import { SECRET_ATTR } from './page-script.js';
+
+type Handle = ElementHandle<HTMLElement | SVGElement>;
+
+const READY_MS = 10_000;
+/** 관문 뒤에 쓰는 시간 제한. 준비가 끝난 뒤이므로 짧다 */
+const NOW_MS = 2_000;
+/** 이보다 긴 글은 몇 글자씩 묶어 넣는다. 묶음마다 관문을 지난다 */
+const MAX_PIECES = 200;
+/** 글자를 하나씩 넣을 수 없어 한 번에 값을 정하는 칸 */
+const WHOLE = new Set(['color', 'date', 'time', 'datetime-local', 'month', 'week', 'range']);
+const MIME: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
+  pdf: 'application/pdf', txt: 'text/plain', csv: 'text/csv', json: 'application/json', zip: 'application/zip',
+};
+
+/** 끼워진 틀의 주소. about:srcdoc은 품은 화면이 쓴 것이므로 그 화면의 주소로 본다. about:blank는 다른 틀도 그릴 수 있어 그대로 둔다 */
+export function frameAddress(frame: Frame): string {
+  let at: Frame | null = frame;
+  while (at?.url() === 'about:srcdoc') at = at.parentFrame();
+  return (at ?? frame).url();
+}
+
+/** 준비한 뒤 관문을 지나 그 자리에서 입력한다. 일시중지면 재개를 기다렸다가 준비부터 다시 한다 */
+export async function whenAllowed<P, T>(o: PerformOptions, address: () => string, prepare: () => Promise<P>, input: (prepared: P) => Promise<T>): Promise<T> {
+  for (;;) {
+    const prepared = await prepare();
+    try {
+      o.beforeInput(address());
+    } catch (e) {
+      if (!(e instanceof PausedError)) throw e;
+      await o.resumed();
+      continue;
+    }
+    return input(prepared);
+  }
+}
+
+/** 요소가 입력을 받을 수 있을 때까지 기다린 뒤, 관문을 지나 바로 입력한다 */
+export class Input {
+  constructor(
+    private readonly page: Page,
+    private readonly frame: Frame,
+    private readonly el: Handle,
+    private readonly o: PerformOptions,
+  ) {}
+
+  /** 할 수 없는 요소면 준비를 기다리지 않고 바로 알린다. 기다린 뒤에 보면 조작 실수가 사이트의 실패로 남는다 */
+  private async require(fits: (el: Element) => boolean): Promise<void> {
+    if (!(await this.el.evaluate(fits))) throw new EngineError('wrong_element');
+  }
+
+  async click(): Promise<void> {
+    await this.pass(() => this.clickPoint(), (at) => this.page.mouse.click(at.x, at.y));
+  }
+
+  async fill(text: string): Promise<PerformResult> {
+    const chars = await this.pass(() => this.fillable(text), async ({ whole, multiline }) => {
+      if (whole) {
+        await this.el.fill(text, { force: true, timeout: NOW_MS });
+        return undefined;
+      }
+      await this.el.evaluate((el) => {
+        (el as HTMLElement).focus();
+        if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.select();
+        else getSelection()?.selectAllChildren(el);
+      });
+      return [...(multiline ? text : text.replace(/[\r\n]+/g, ' '))];
+    });
+    if (chars) await this.type(chars);
+    return this.compare(chars ? chars.join('') : text);
+  }
+
+  /** 글을 넣을 수 있는 칸이 될 때까지 기다리고, 어떻게 넣을지 정한다 */
+  private async fillable(text: string): Promise<{ whole: boolean; multiline: boolean }> {
+    await this.require((el) => {
+      if (el instanceof HTMLInputElement) return !/^(checkbox|radio|file|button|submit|reset|image|hidden)$/.test(el.type);
+      return el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable);
+    });
+    await this.ready(() => this.el.waitForElementState('editable', this.limits()), 'not_ready');
+    await this.ready(() => this.el.scrollIntoViewIfNeeded(this.limits()), 'not_ready');
+    const field = await this.el.evaluate((el) => ({ tag: el.tagName, type: el instanceof HTMLInputElement ? el.type : '' }));
+    // 틀린 값은 브라우저가 말없이 빈 칸으로 바꾸므로, 넣기 전에 같은 종류의 칸으로 시험해 본다
+    if (WHOLE.has(field.type) && !(await this.el.evaluate(accepts, text))) throw new EngineError('bad_value');
+    if (this.o.secret !== undefined) await this.markSecret();
+    return { whole: WHOLE.has(field.type), multiline: field.tag !== 'INPUT' };
+  }
+
+  private async type(chars: string[]): Promise<void> {
+    if (chars.length === 0) return this.pass(() => this.assertFocused(), () => this.page.keyboard.press('Delete'));
+    const size = Math.ceil(chars.length / MAX_PIECES);
+    for (let i = 0; i < chars.length; i += size) {
+      const piece = chars.slice(i, i + size).join('');
+      // 앞의 글자 때문에 초점이 옮겨 갔으면, 남은 글자(비밀값일 수 있다)가 다른 칸에 들어간다
+      await this.pass(() => this.assertFocused(), () =>
+        size > 1 || piece === '\t' ? this.page.keyboard.insertText(piece) : this.page.keyboard.type(piece));
+    }
+  }
+
+  /** 칸에 든 값이 넣은 글과 같은지 본다. 칸이 없어졌거나 답하지 않으면 모르는 것으로 둔다 */
+  private async compare(text: string): Promise<PerformResult> {
+    const same = this.el.evaluate((el, want) => {
+      if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return true;
+      const plain = (s: string): string => s.replace(/\r\n?/g, '\n');
+      return plain(el.value) === plain(want) || (el.type === 'color' && el.value === want.toLowerCase());
+    }, text);
+    const matched = await bounded(same, { ms: NOW_MS, signal: this.o.signal }).catch(() => true);
+    return matched ? {} : { valueMatched: false };
+  }
+
+  async select(text: string): Promise<void> {
+    await this.pass(() => this.optionIndex(text), async (index) => void (await this.el.selectOption({ index }, { force: true, timeout: NOW_MS })));
+  }
+
+  private async optionIndex(text: string): Promise<number> {
+    await this.require((el) => el instanceof HTMLSelectElement);
+    await this.ready(() => this.el.waitForElementState('enabled', this.limits()), 'not_ready');
+    const until = Date.now() + READY_MS;
+    let value: string | null;
+    for (;;) {
+      this.assertGoing();
+      value = await this.el.evaluate((el, want) => {
+        if (!(el instanceof HTMLSelectElement)) return null;
+        const squash = (s: string): string => s.replace(/\s+/g, ' ').trim();
+        const options = [...el.options].filter((x) => !x.disabled);
+        return String([...el.options].indexOf((options.find((x) => squash(x.label) === squash(want)) ?? options.find((x) => x.value === want))!));
+      }, text);
+      if (value === null) throw new EngineError('wrong_element');
+      if (value !== '-1') break;
+      if (Date.now() > until) throw new EngineError('bad_value');
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (this.o.secret !== undefined) await this.markSecret();
+    return Number(value);
+  }
+
+  async press(key: string): Promise<void> {
+    // 초점을 받지 못하는 요소면 키가 다른 곳으로 간다
+    await this.require((el) => {
+      const active = (el.getRootNode() as Document | ShadowRoot).activeElement;
+      return (el as HTMLElement).tabIndex >= 0 || el.hasAttribute('tabindex') || (el as HTMLElement).isContentEditable
+        || el.shadowRoot?.delegatesFocus === true || (active !== null && active !== document.body && el.contains(active));
+    });
+    for (;;) {
+      await this.pass(() => this.ready(() => this.el.waitForElementState('enabled', this.limits()), 'not_ready'), () => this.el.focus());
+      try {
+        this.o.beforeInput(frameAddress(this.frame));
+      } catch (e) {
+        if (!(e instanceof PausedError)) throw e;
+        await this.o.resumed(); // 그 사이에 초점이 옮겨 갔을 수 있어 초점부터 다시 둔다
+        continue;
+      }
+      return this.page.keyboard.press(key);
+    }
+  }
+
+  async upload(file: UploadFile): Promise<void> {
+    const extension = file.name.split('.').pop()!.toLowerCase();
+    const payload = { name: file.name, mimeType: MIME[extension] ?? 'application/octet-stream', buffer: file.content };
+    const input = await this.el.evaluateHandle((el) => (el instanceof HTMLLabelElement ? el.control : el));
+    const direct = input.asElement() as Handle | null;
+    if (direct && (await direct.evaluate((el) => el instanceof HTMLInputElement && el.type === 'file'))) {
+      return this.pass(
+        () => this.ready(() => direct.waitForElementState('enabled', this.limits()), 'not_ready'),
+        () => direct.setInputFiles(payload, { timeout: READY_MS }),
+      );
+    }
+    // 파일 칸을 숨기고 버튼으로 여는 화면. 고르는 창은 뜨지 않고 여기로 온다
+    const chooser = await this.pass(() => this.clickPoint(), async (at) => {
+      const choosing = this.page.waitForEvent('filechooser', { timeout: NOW_MS, signal: this.o.signal }).catch(() => undefined);
+      await this.page.mouse.click(at.x, at.y);
+      return choosing;
+    });
+    if (!chooser) throw new EngineError('wrong_element');
+    await this.pass(async () => {}, () => chooser.setFiles(payload, { timeout: READY_MS }));
+  }
+
+  /** 누를 자리. 보이고, 켜져 있고, 움직임이 멎고, 다른 것에 가려지지 않을 때까지 기다린다 */
+  private async clickPoint(): Promise<{ x: number; y: number }> {
+    await this.ready(() => this.el.waitForElementState('visible', this.limits()), 'not_ready');
+    await this.ready(() => this.el.scrollIntoViewIfNeeded(this.limits()), 'not_ready');
+    // 여러 줄로 나뉜 링크는 전체의 가운데가 빈 곳일 수 있어 첫 조각의 가운데를 누른다
+    const offset = await this.el.evaluate((el) => {
+      const whole = el.getBoundingClientRect();
+      const r = [...el.getClientRects()].find((x) => x.width > 0 && x.height > 0) ?? whole;
+      const clamp = (a: number, b: number, max: number): number => (Math.max(a, 0) + Math.min(b, max)) / 2;
+      return { x: clamp(r.left, r.right, innerWidth) - whole.left, y: clamp(r.top, r.bottom, innerHeight) - whole.top, left: el.clientLeft, top: el.clientTop };
+    });
+    const position = { x: offset.x - offset.left, y: offset.y - offset.top };
+    await this.ready(() => this.el.click({ trial: true, position, ...this.limits() }), 'not_ready');
+    const box = await this.el.boundingBox();
+    if (!box) throw new EngineError('not_ready');
+    return { x: box.x + offset.x, y: box.y + offset.y };
+  }
+
+  /** 기다리는 도중에 멈추면 바로 그만둔다 */
+  private async ready(wait: () => Promise<unknown>, kind: 'not_ready'): Promise<void> {
+    this.assertGoing();
+    try {
+      await wait();
+    } catch (e) {
+      this.assertGoing();
+      throw engineError(e, kind);
+    }
+    this.assertGoing();
+  }
+
+  private limits(): { timeout: number; signal: AbortSignal } {
+    return { timeout: READY_MS, signal: this.o.signal };
+  }
+
+  private assertGoing(): void {
+    if (this.o.signal.aborted) throw new StoppedError('취소됨');
+  }
+
+  private pass<P, T>(prepare: () => Promise<P>, input: (prepared: P) => Promise<T>): Promise<T> {
+    return whenAllowed(this.o, () => frameAddress(this.frame), prepare, input);
+  }
+
+  private async markSecret(): Promise<void> {
+    await this.el.evaluate((el, name) => el.setAttribute(name, ''), SECRET_ATTR);
+  }
+
+  /** 글자를 받을 곳이 아직 이 요소인지. 끼워진 틀이면 바깥의 틀들도 그 틀에 초점이 있어야 한다 */
+  private async assertFocused(): Promise<void> {
+    const focused = (el: Element): boolean => {
+      const active = (el.getRootNode() as Document | ShadowRoot).activeElement;
+      return active === el || (active !== null && el.contains(active));
+    };
+    let ok = await this.el.evaluate(focused);
+    for (let frame: Frame = this.frame; ok && frame.parentFrame(); frame = frame.parentFrame()!) {
+      ok = await (await frame.frameElement()).evaluate(focused as (el: Node) => boolean);
+    }
+    if (!ok) throw new EngineError('focus_moved');
+  }
+}
+
+/** 브라우저 안에서 돈다 */
+function accepts(el: Element, text: string): boolean {
+  const probe = document.createElement('input');
+  probe.type = (el as HTMLInputElement).type;
+  probe.value = text;
+  return probe.value.toLowerCase() === text.toLowerCase();
+}
+
+/** 요소가 없는 액션. 이동이나 탭 바꾸기는 엔진이 직접 한다 */
+export function needsElement(req: ActionRequest): boolean {
+  return req.kind !== 'goto' && req.kind !== 'tab' && req.ref !== undefined;
+}

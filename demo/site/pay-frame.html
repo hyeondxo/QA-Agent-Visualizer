@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>결제 정보 - Maple Notes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <label>카드 이름 <input id="name" autocomplete="off"></label>
+  <label>카드 번호 <input id="number" autocomplete="cc-number" inputmode="numeric"></label>
+  <button id="save">저장</button>
+  <p id="status"></p>
+  <script>
+    document.getElementById('save').onclick = () => { document.getElementById('status').textContent = '저장됨'; };
+  </script>
+</body>
+</html>

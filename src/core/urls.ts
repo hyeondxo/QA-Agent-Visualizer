@@ -1,6 +1,8 @@
 const MASK = '‹가림›';
 /** 이름의 어디에든 들어 있으면 로그인에 쓰이는 값으로 본다 */
-const SENSITIVE = ['auth', 'key', 'code', 'jwt', 'saml', 'ticket', 'otp', 'token', 'secret', 'pass', 'pwd', 'pin', 'credential', 'sess', 'sig'];
+const SENSITIVE = ['auth', 'key', 'code', 'jwt', 'saml', 'ticket', 'token', 'secret', 'pass', 'pwd', 'credential', 'sess', 'sig'];
+/** 짧아서 shipping, laptop 같은 말에도 들어 있으므로, 따로 떨어진 낱말일 때만 본다 */
+const SENSITIVE_WORD = /^(?:pin|otp)s?$/;
 const WEB = new Set(['http', 'https', 'ws', 'wss']);
 const MAX_NESTING = 3;
 
@@ -14,8 +16,13 @@ function decode(s: string): string {
 }
 
 function sensitive(name: string): boolean {
-  const plain = decode(name).toLowerCase();
-  return SENSITIVE.some((word) => plain.includes(word));
+  const plain = decode(name);
+  const lower = plain.toLowerCase();
+  if (SENSITIVE.some((word) => lower.includes(word))) return true;
+  return plain
+    .replace(/([a-z])(?=[A-Z])|([A-Z])(?=[A-Z][a-z])/g, '$1$2 ')
+    .split(/[^A-Za-z]+/)
+    .some((word) => SENSITIVE_WORD.test(word.toLowerCase()));
 }
 
 /** 값 안에 또 다른 주소나 쿼리가 들어 있고 거기에 가릴 이름이 있는지 */

@@ -3,18 +3,23 @@
   "version": "0.1.0",
   "description": "QA 에이전트의 브라우저 주행을 사람이 함께 보고 멈출 수 있게 하는 로컬 도구",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hyeondxo/QA-Agent-Visualizer.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "bin": {
-    "qav": "dist/cli/main.js"
+    "qav": "dist/cli/bin.js"
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsc -p . && node scripts/copy-assets.mjs",
+    "build": "tsc -p . && tsc -p tsconfig.demo.json && node scripts/copy-assets.mjs",
+    "prepare": "npm run build",
     "test": "vitest run",
     "typecheck": "tsc --noEmit -p tsconfig.check.json"
   },

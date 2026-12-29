@@ -5,7 +5,7 @@ import { homeDir } from '../../src/core/paths.js';
 import type { ActionRequest } from '../../src/core/types.js';
 import { RunController } from '../../src/daemon/run.js';
 import {
-  approved, click, code, fillSecret, isolateHome, options, plan, recorded, SECRET, setup, shots, sleep, tempDir,
+  approved, called, click, code, fillSecret, isolateHome, options, plan, recorded, SECRET, setup, shots, sleep, tempDir, unreadable,
 } from './helpers.js';
 
 isolateHome();
@@ -72,12 +72,16 @@ describe('승인되지 않은 계획', () => {
 });
 
 describe('가리기를 거치지 않는 길', () => {
-  it('엔진의 오류는 어느 명령에서 나도 가려서 던진다', async () => {
-    const { run, engine } = approved();
+  it('엔진 오류의 원문은 에이전트에게 주지 않고, 가려서 기록에만 남긴다', async () => {
+    const { run, engine, events } = approved();
     engine.snapshotError = new Error(`읽기 실패 ${SECRET}`);
     engine.checkError = new Error(`확인 실패 ${SECRET}`);
-    await expect(run.snapshot()).rejects.toThrow('읽기 실패 ‹qa-password›');
-    await expect(run.check('1', 0)).rejects.toThrow('확인 실패 ‹qa-password›');
+    await expect(run.snapshot()).rejects.toMatchObject({ code: 'engine', message: '브라우저에서 오류가 났습니다' });
+    await expect(run.check('1', 0)).rejects.toMatchObject({ code: 'engine', message: '브라우저에서 오류가 났습니다' });
+    expect(events().filter((e) => e.type === 'engine_failed')).toMatchObject([
+      { during: 'snapshot', detail: '읽기 실패 ‹qa-password›' },
+      { during: 'check', detail: '확인 실패 ‹qa-password›' },
+    ]);
   });
 
   it.each([SECRET, 'e', 'e1 ', 'x1', 'f1', '"]'])('요소 번호 %j 를 거절하고 기록하지 않는다', async (ref) => {
@@ -116,7 +120,7 @@ describe('가리기를 거치지 않는 길', () => {
 
   it('비밀값을 읽지 못하면 기록도 촬영도 입력도 하지 않지만 멈춤은 된다', async () => {
     const { run, engine, secrets } = approved();
-    vi.spyOn(secrets, 'get').mockReturnValue(undefined);
+    unreadable(secrets);
     await expect(run.act(click)).rejects.toThrow(/열쇠 보관함/);
     expect(engine.calls).toEqual([]);
     run.stop();
@@ -334,6 +338,7 @@ describe('기다리는 호출', () => {
       await run.requestHuman('캡차 풀기');
       run.humanAnswer('done');
       await run.waitHuman(5);
+      run.humanDelivered();
     }
     expect(run.view().humanTurns).toHaveLength(2);
   });
@@ -371,27 +376,46 @@ describe('기다리는 호출', () => {
   });
 });
 
+it('대화 상자가 상한을 넘으면 글은 남기지 않아도, 넘었다는 것은 응답과 기록에 남는다', async () => {
+  const { run, engine, events } = setup();
+  await run.launch({ profileDir: tempDir(), headless: true });
+  run.approve(run.submitPlan(plan).revision);
+  const alert = { type: 'alert', message: '또', handled: 'dismissed' } as const;
+  engine.onInput = () => { for (let i = 0; i < 203; i++) engine.dialog(alert); };
+  const first = await run.act(click);
+  expect(first.dialogs).toHaveLength(200);
+  expect(first.dialogsOmitted).toBe(3);
+  engine.onInput = () => engine.dialog(alert);
+  const second = await run.act(click);
+  expect(second).toMatchObject({ dialogsOmitted: 1 });
+  expect(second).not.toHaveProperty('dialogs');
+  expect(await run.snapshot()).not.toHaveProperty('dialogsOmitted');
+  expect(run.view()).toMatchObject({ dialogsOmitted: true });
+  expect(events().filter((e) => e.type === 'dialogs_omitted')).toHaveLength(1);
+});
+
 describe('엔진 계약', () => {
   it('관문 뒤에 지연이 있는 엔진도 멈춤 신호로 취소되어 입력이 나가지 않는다', async () => {
     const { run, engine, events } = approved();
-    engine.delayAfterGateMs = 1000;
+    engine.delayAfterGateMs = 60_000;
+    const gate = vi.fn();
+    engine.beforeGate = gate; // 부른 바로 뒤에 관문을 지난다
     const acting = expect(run.act(click)).rejects.toEqual(code('stopped'));
-    await sleep(20);
+    await vi.waitFor(() => expect(gate).toHaveBeenCalled(), { interval: 1 });
     run.stop();
-    const at = Date.now();
     await acting;
-    expect(Date.now() - at).toBeLessThan(500);
     expect(engine.inputs).toEqual([]);
     expect(events().at(-1)).toMatchObject({ type: 'action_interrupted', reason: 'stopped' });
   });
 
   it('커서를 보여 주는 틈도 멈춤 신호로 바로 끝난다', async () => {
-    const { run } = approved(5000);
+    const { run, engine } = approved(60_000);
+    const pointing = called(engine, 'point');
     const acting = expect(run.act(click)).rejects.toEqual(code('stopped'));
-    await sleep(10);
+    await pointing();
     run.stop();
     await acting;
-  }, 1000);
+  });
 });
 
 it('기록을 쓰지 못한 멈춤도 멈춘 것으로 보이고, 다시 누르면 기록된다', () => {
@@ -467,7 +491,8 @@ describe('기록하는 주소', () => {
     expect((await run.act(goto)).url).toBe(clean);
     expect(engine.inputs[0]!.url).toBe(token);
     engine.performError = new Error(`실패: ${token}`);
-    expect((await run.act(click)).error).toBe(`실패: ${clean}`);
+    expect((await run.act(click)).error).toBe('브라우저에서 오류가 났습니다');
+    expect(run.view().cases[0]!.actions[1]!.detail).toBe(`실패: ${clean}`);
     await run.check('1', 0);
     await run.requestHuman('로그인');
     run.humanAnswer('done');

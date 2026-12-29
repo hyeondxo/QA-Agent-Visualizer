@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { cleanUrl, cleanUrlsIn } from '../../src/core/urls.js';
+import { cpuTimer } from './cpu.js';
 
 it.each([
   ['https://a.example/p?x=1#access_token=abc', 'https://a.example/p?x=1'],
@@ -48,10 +49,19 @@ it('글 안의 따옴표가 든 주소와 ws 주소도 끝까지 정리한다', 
 });
 
 it('긴 글도 빨리 정리한다', () => {
-  const at = performance.now();
+  const spent = cpuTimer();
   for (const unit of ['https://a.example/?x=', 'https://', ';a', '&key', '%25', '@']) {
     cleanUrlsIn(`https://a.example/?q=${unit.repeat(20_000)}`);
     cleanUrlsIn(unit.repeat(20_000));
   }
-  expect(performance.now() - at).toBeLessThan(1000);
+  expect(spent()).toBeLessThan(1000);
 });
+
+it.each(['shipping', 'mapping', 'spinner', 'Shipping', 'laptop', 'hotpink'])('쿼리의 %s 값은 가리지 않는다', (name) => {
+  expect(cleanUrl(`https://a.example/?${name}=abc`)).toBe(`https://a.example/?${name}=abc`);
+});
+
+it.each(['pin', 'PIN', 'user_pin', 'pin-code', 'userPin', 'pinNumber', 'PINNumber', 'otp', 'smsOtp', 'OTPValue', 'otp2', 'pin[]', 'user%5Fpin', 'user%50in', 'pins'])(
+  '쿼리의 %s 값은 가린다',
+  (name) => expect(cleanUrl(`https://a.example/?${name}=abc`)).toBe(`https://a.example/?${name}=‹가림›`),
+);

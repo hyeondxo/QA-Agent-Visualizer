@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { hostAllowed, hostPatternProblem } from '../../src/core/hosts.js';
+import { hostAllowed, hostPatternProblem, secretAllowed } from '../../src/core/hosts.js';
 
 it.each([
   ['https://app.example.com/a', ['app.example.com'], true],
@@ -48,4 +48,23 @@ it.each([
   ['a b', '호스트 이름만'],
 ])('목록에 적을 수 없다: %j (%s)', (p, reason) => {
   expect(hostPatternProblem(p)).toContain(reason);
+});
+
+it.each([
+  ['https://app.example.com/login', true],
+  ['http://app.example.com/login', false],
+  ['http://localhost:3000/', true],
+  ['http://web.localhost/', true],
+  ['http://127.0.0.1:8080/', true],
+  ['http://[::1]:8080/', true],
+  ['http://127.0.0.1.example.com/', false],
+  ['about:blank', false],
+  ['about:srcdoc', false],
+  ['blob:https://app.example.com/x', false],
+  ['data:text/html,x', false],
+  ['', false],
+  ['https://other.example.org/', false],
+])('비밀값은 등록한 사이트의 https나 이 컴퓨터의 http에만 넣는다(%s → %s)', (url, want) => {
+  const hosts = ['app.example.com', 'localhost', '*.localhost', '127.0.0.1', '::1', '[::1]', '127.0.0.1.example.com'];
+  expect(secretAllowed(url, hosts, [])).toBe(want);
 });

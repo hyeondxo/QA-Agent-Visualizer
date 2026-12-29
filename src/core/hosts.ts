@@ -1,4 +1,15 @@
 const DEFAULT_PORTS: Record<string, number> = { 'http:': 80, 'https:': 443 };
+const SOCKET_PORTS: Record<string, number> = { ...DEFAULT_PORTS, 'ws:': 80, 'wss:': 443 };
+
+/** 주소가 이 포트들 가운데 하나로 가는지 본다. 호스트는 가리지 않는다 */
+export function usesPort(url: string, ports: readonly number[]): boolean {
+  try {
+    const { protocol, port } = new URL(url);
+    return ports.includes(port === '' ? (SOCKET_PORTS[protocol] ?? -1) : Number(port));
+  } catch {
+    return false;
+  }
+}
 
 /**
  * 창의 주소로 허용되는지 본다. 목록에는 호스트 이름만 적고, *.example.com은 하위 이름만 뜻한다.
@@ -12,15 +23,24 @@ export function hostAllowed(url: string, patterns: string[], denyPorts: readonly
   } catch {
     return false;
   }
-  const defaultPort = DEFAULT_PORTS[parsed.protocol];
-  if (defaultPort === undefined) return false;
-  if (denyPorts.includes(parsed.port === '' ? defaultPort : Number(parsed.port))) return false;
+  if (DEFAULT_PORTS[parsed.protocol] === undefined || usesPort(url, denyPorts)) return false;
   return patterns.some((pattern) => {
     const p = pattern.toLowerCase();
     if (!p.startsWith('*.')) return parsed.hostname === p;
     const suffix = p.slice(1);
     return parsed.hostname.endsWith(suffix) && parsed.hostname.length > suffix.length;
   });
+}
+
+/**
+ * 비밀값을 넣어도 되는 틀의 주소인지 본다. about:blank처럼 누가 그렸는지 알 수 없는 화면에는 넣지 않는다.
+ * 이 컴퓨터 밖의 사이트는 https여야 한다. 포트는 가리지 않는다.
+ */
+export function secretAllowed(frameUrl: string, patterns: string[], denyPorts: readonly number[]): boolean {
+  if (!URL.canParse(frameUrl)) return false;
+  const { protocol, hostname } = new URL(frameUrl);
+  const local = /^(127\.\d+\.\d+\.\d+|\[::1\]|(.+\.)?localhost)$/.test(hostname);
+  return (protocol === 'https:' || (protocol === 'http:' && local)) && hostAllowed(frameUrl, patterns, denyPorts);
 }
 
 /** 대상 주소 목록에 적을 수 없는 모양이면 그 까닭을 돌려준다 */

@@ -1,12 +1,12 @@
-import { appendFileSync, mkdtempSync, readFileSync, statSync, truncateSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { appendFileSync, readFileSync, statSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { EventLog } from '../../src/core/events.js';
+import { tempDir } from '../temp.js';
 
 let file: string;
 beforeEach(() => {
-  file = join(mkdtempSync(join(tmpdir(), 'qav-events-')), 'run', 'events.jsonl');
+  file = join(tempDir(), 'run', 'events.jsonl');
 });
 
 function writeThree(): EventLog {

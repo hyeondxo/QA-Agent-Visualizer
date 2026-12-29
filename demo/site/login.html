@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>로그인 - Maple Notes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1>로그인</h1>
+  <form id="form">
+    <label>이메일 <input id="email" type="email" autocomplete="off"></label>
+    <label>비밀번호 <input id="password" type="password" autocomplete="off"></label>
+    <button type="button" id="show">비밀번호 보기</button>
+    <button>로그인</button>
+  </form>
+  <p id="error" role="alert"></p>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    $('show').onclick = () => { $('password').type = $('password').type === 'password' ? 'text' : 'password'; };
+    $('form').onsubmit = (e) => {
+      e.preventDefault();
+      if ($('email').value !== 'demo@example.test' || $('password').value.length < 8) {
+        $('error').textContent = '이메일이나 비밀번호가 맞지 않습니다';
+        return;
+      }
+      location.href = new URLSearchParams(location.search).has('captcha') ? 'captcha.html' : 'settings.html';
+    };
+  </script>
+</body>
+</html>

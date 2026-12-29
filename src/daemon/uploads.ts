@@ -1,6 +1,10 @@
-import { realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import type { UploadFile } from '../engine/engine.js';
+
+/** 브라우저에 내용으로 넘길 수 있는 크기의 상한 */
+export const MAX_UPLOAD_BYTES = 50_000_000;
 
 /** 링크를 모두 따라간 실제 경로. 없으면 undefined */
 function realPath(path: string): string | undefined {
@@ -46,4 +50,30 @@ export function uploadablePath(file: string, uploadDir: string, home: string): s
   if (root !== uploadDir || !real || !inside(root, real)) return undefined;
   if (inside(futurePath(home), real)) return undefined;
   return statSync(real).isFile() ? real : undefined;
+}
+
+/**
+ * 올려도 되는 파일의 내용을 읽는다. 검사한 바로 그 파일을 읽으므로, 그 뒤에 링크를 바꿔치기해도 다른 파일이 올라가지 않는다.
+ * 올릴 수 없는 파일이면 undefined, 너무 크면 'too_large'.
+ */
+export function readUpload(file: string, uploadDir: string, home: string): UploadFile | 'too_large' | undefined {
+  const real = uploadablePath(file, uploadDir, home);
+  if (!real) return undefined;
+  let fd: number;
+  try {
+    fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return undefined;
+  }
+  try {
+    const opened = fstatSync(fd);
+    // 여는 사이에 앞의 폴더가 링크로 바뀌었을 수 있어, 연 파일이 지금도 폴더 안의 그 파일인지 다시 본다
+    const again = uploadablePath(file, uploadDir, home);
+    const now = again === undefined ? undefined : statSync(again);
+    if (!opened.isFile() || !now || now.dev !== opened.dev || now.ino !== opened.ino) return undefined;
+    if (opened.size > MAX_UPLOAD_BYTES) return 'too_large';
+    return { name: basename(real), content: readFileSync(fd) };
+  } finally {
+    closeSync(fd);
+  }
 }

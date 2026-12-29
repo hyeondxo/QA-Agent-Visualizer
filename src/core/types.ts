@@ -51,6 +51,15 @@ export interface ActionRequest {
   key?: string;
   file?: string;
   tabIndex?: number;
+  /** 이 액션이 띄운 alert, confirm을 어떻게 할지. 적지 않으면 닫는다(취소) */
+  onDialog?: 'accept' | 'dismiss';
+}
+
+/** 화면이 띄운 대화 상자 */
+export interface DialogNotice {
+  type: string; // alert, confirm, prompt, beforeunload
+  message: string;
+  handled: 'accepted' | 'dismissed';
 }
 
 /** 스크린샷을 남겼으면 파일 이름, 남기지 않았으면 그 까닭 */
@@ -60,7 +69,13 @@ export interface Shot {
 }
 
 /** 액션이 막히거나 끊긴 까닭 */
-export type BlockReason = 'stopped' | 'host' | 'not_approved' | 'stale' | 'cancelled';
+export type BlockReason = 'stopped' | 'host' | 'not_approved' | 'stale' | 'cancelled' | 'secret_site' | ActionMistake;
+
+/** 입력이 나가기 전에 드러난 에이전트의 조작 실수. 사이트의 실패가 아니다 */
+export type ActionMistake = 'wrong_element' | 'bad_value' | 'no_tab';
+
+/** 사람이 누르지 않았는데 주행이 멈춘 까닭 */
+export type StopReason = 'browser_closed' | 'restarted' | 'launch_failed';
 
 /** 사건의 내용. 기록할 때 시각(at)이 붙는다 */
 export type RunEventBody =
@@ -70,18 +85,21 @@ export type RunEventBody =
   | { type: 'plan_returned'; memo: string }
   | { type: 'plan_approved'; revision: number }
   | { type: 'action_requested'; actionId: string; request: ActionRequest }
-  | ({ type: 'action_done'; actionId: string; ok: boolean; error?: string; url: string } & Shot)
-  | { type: 'action_blocked'; actionId: string; reason: BlockReason; inputSent?: true; error?: string } // inputSent는 입력의 결과로 생긴 이동이 막힌 것
-  | { type: 'action_interrupted'; actionId: string; reason: BlockReason; error?: string } // 입력이 나가던 도중에 끊김
+  | ({ type: 'action_done'; actionId: string; ok: boolean; error?: string; detail?: string; valueMatched?: false; url: string } & Shot) // error는 에이전트도 보는 정해진 문구, detail은 가린 원문, valueMatched는 칸에 든 값이 넣은 글과 다름
+  | { type: 'action_blocked'; actionId: string; reason: BlockReason; inputSent?: true; detail?: string } // inputSent는 입력의 결과로 생긴 이동이 막힌 것
+  | { type: 'action_interrupted'; actionId: string; reason: BlockReason; detail?: string } // 입력이 나가던 도중에 끊김
   | ({ type: 'check_done'; caseId: string; index: number; verdict: Verdict; judge: Judge; actual?: string; reason?: string } & Shot)
   | ({ type: 'scene_captured'; caseId: string; index: number } & Shot)
   | { type: 'navigation_blocked'; url: string }
+  | { type: 'dialog_handled'; dialog: DialogNotice }
+  | { type: 'dialogs_omitted' } // 상한을 넘어, 이 뒤의 대화 상자는 기록하지 않음
+  | { type: 'engine_failed'; during: 'snapshot' | 'check'; error: string; detail?: string }
   | { type: 'case_ended'; caseId: string }
   | { type: 'human_requested'; ask: string }
   | { type: 'human_done'; outcome: 'done' | 'cannot'; url: string }
   | { type: 'paused' }
   | { type: 'resumed' }
-  | { type: 'stopped' }
+  | { type: 'stopped'; reason?: StopReason }
   | { type: 'agent_done'; note?: string }
   | { type: 'finalized' };
 

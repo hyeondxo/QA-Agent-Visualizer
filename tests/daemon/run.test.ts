@@ -1,12 +1,11 @@
-import { existsSync, mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { runDir } from '../../src/core/paths.js';
 import type { ActionRequest } from '../../src/core/types.js';
 import { RunController } from '../../src/daemon/run.js';
 import { StaleRefError } from '../../src/engine/engine.js';
-import { approved, click, code, fillSecret, isolateHome, options, plan, recorded, SECRET, setup, shots, sleep } from './helpers.js';
+import { approved, called, click, code, fillSecret, isolateHome, options, plan, recorded, SECRET, setup, shots, sleep, tempDir } from './helpers.js';
 
 isolateHome();
 
@@ -70,7 +69,8 @@ describe('액션 하나의 순서', () => {
   it('엔진의 오류는 실패한 액션으로 남고 케이스가 실패한다', async () => {
     const { run, engine } = approved();
     engine.performError = new Error(`칸에 ${SECRET} 를 넣지 못함`);
-    expect(await run.act(click)).toMatchObject({ ok: false, error: '칸에 ‹qa-password› 를 넣지 못함' });
+    expect(await run.act(click)).toMatchObject({ ok: false, error: '브라우저에서 오류가 났습니다' });
+    expect(run.view().cases[0]!.actions[0]!.detail).toBe('칸에 ‹qa-password› 를 넣지 못함');
     expect(run.view().cases[0]!.result).toBe('fail');
   });
 
@@ -147,8 +147,9 @@ describe('일시중지와 멈춤', () => {
 
   it('커서가 움직이는 틈에 멈춤을 누르면 그 액션의 입력이 나가지 않는다', async () => {
     const { run, engine, events } = approved(50);
+    const pointing = called(engine, 'point');
     const acting = expect(run.act(click)).rejects.toEqual(code('stopped'));
-    await sleep(10);
+    await pointing();
     run.stop();
     await acting;
     expect(engine.inputs).toEqual([]);
@@ -166,7 +167,7 @@ describe('일시중지와 멈춤', () => {
     let before = 0;
     let after = 0;
     for (let i = 0; i < 100; i++) {
-      vi.stubEnv('QAV_HOME', mkdtempSync(join(tmpdir(), 'qav-race-')));
+      vi.stubEnv('QAV_HOME', tempDir());
       const { run, engine } = approved();
       let stopped = false;
       engine.onInput = () => void (stopped ? after++ : before++);
@@ -376,10 +377,10 @@ describe('restore', () => {
   it('주행 중, 일시중지, 사람 차례에 죽었다 뜨면 stopped다', async () => {
     approved();
     expect(restored()).toBe('stopped');
-    vi.stubEnv('QAV_HOME', mkdtempSync(join(tmpdir(), 'qav-run-')));
+    vi.stubEnv('QAV_HOME', tempDir());
     approved().run.pause();
     expect(restored()).toBe('stopped');
-    vi.stubEnv('QAV_HOME', mkdtempSync(join(tmpdir(), 'qav-run-')));
+    vi.stubEnv('QAV_HOME', tempDir());
     await approved().run.requestHuman('캡차');
     expect(restored()).toBe('stopped');
   });

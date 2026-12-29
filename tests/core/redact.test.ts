@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Redactor, SecretUnavailableError } from '../../src/core/redact.js';
 import { MemorySecretStore } from '../../src/core/secrets.js';
+import { cpuTimer } from './cpu.js';
 
 function redactorWith(secrets: Record<string, string>): Redactor {
   const store = new MemorySecretStore();
@@ -39,7 +40,7 @@ it('6글자보다 짧은 값은 등록을 거절한다', () => {
   const store = new MemorySecretStore();
   expect(() => store.set('pin', '12345')).toThrow();
   store.set('pin', '123456');
-  expect(store.names()).toEqual(['pin']);
+  expect(store.list().map((s) => s.name)).toEqual(['pin']);
 });
 
 it('이름에 값이 들어 있으면 거절한다', () => {
@@ -59,7 +60,7 @@ it('바꾸거나 지운 옛 값도 계속 가린다', () => {
 
 describe('값을 읽지 못할 때', () => {
   const broken = (get: () => string | undefined): Redactor =>
-    new Redactor({ get, set() {}, remove() {}, names: () => ['pw'] });
+    new Redactor({ get, set() {}, remove() {}, list: () => [{ name: 'pw', hosts: [], stamp: '1' }] });
 
   it('가리지 못한 글을 돌려주지 않고 거절한다', () => {
     expect(() => broken(() => undefined).text('아무 글')).toThrow(SecretUnavailableError);
@@ -119,13 +120,13 @@ describe('걸리는 시간', () => {
     ['나눠 쓴 숫자', { card: '11111111111111112' }, '1    '.repeat(20_000)],
   ])('%s', (_name, secrets, text) => {
     const r = redactorWith(secrets);
-    const at = performance.now();
+    const spent = cpuTimer();
     r.text(text);
-    expect(performance.now() - at).toBeLessThan(200);
+    expect(spent()).toBeLessThan(200);
   });
 
   it('상한보다 긴 글은 가리지 않은 채 돌려주지 않고 거절한다', () => {
-    expect(() => redactorWith({ pw: 'S3cret!x' }).text('가'.repeat(2_000_001))).toThrow(/너무 깁니다/);
+    expect(() => redactorWith({ pw: 'S3cret!x' }).text('가'.repeat(1_000_001))).toThrow(/너무 깁니다/);
   });
 });
 
@@ -187,7 +188,7 @@ describe('섞어 이스케이프한 값', () => {
 });
 
 describe('가리는 데 쓸 수 없는 값', () => {
-  const stored = (value: string): Redactor => new Redactor({ get: () => value, set() {}, remove() {}, names: () => ['pw'] });
+  const stored = (value: string): Redactor => new Redactor({ get: () => value, set() {}, remove() {}, list: () => [{ name: 'pw', hosts: [], stamp: '1' }] });
   it.each([['너무 긴 값', 'a'.repeat(257)], ['폭 없는 글자가 붙은 값', 'S3cret!x\u200b'], ['공백이 붙은 값', 'S3cret!x ']])(
     '이미 저장된 %s은 읽지 못한 것과 같다',
     (_name, value) => expect(() => stored(value).text('아무 글')).toThrow(SecretUnavailableError),
@@ -198,9 +199,45 @@ describe('가리는 데 쓸 수 없는 값', () => {
   });
 
   it('가장 긴 비밀값도 오래 걸리지 않는다', () => {
-    const r = redactorWith({ pw: '1'.repeat(256), pw2: 'a'.repeat(256) });
-    const at = performance.now();
-    r.text('1'.repeat(20_000) + 'a'.repeat(20_000));
-    expect(performance.now() - at).toBeLessThan(1000);
+    const r = redactorWith({ pw: '123'.repeat(85), pw2: 'abc'.repeat(85) });
+    const spent = cpuTimer();
+    r.text('123'.repeat(7_000) + 'abc'.repeat(7_000));
+    expect(spent()).toBeLessThan(1000);
+  });
+});
+
+describe('가장 나쁜 입력에서도 2초를 넘지 않는다', () => {
+  const M = 1_000_000;
+  const cases: [string, string[], string][] = [
+    ['세 글자를 되풀이한 비밀값', ['abc'.repeat(85)], 'abc'.repeat(M / 3)],
+    ['되풀이한 숫자를 나눠 쓴 글', ['123'.repeat(85)], '1 2 3 '.repeat(M / 6)],
+    ['역슬래시가 이어진 비밀값', ['\\\\ab'.repeat(64)], '\\'.repeat(M)],
+    ['역슬래시뿐인 짧은 비밀값', ['\\'.repeat(32)], '\\'.repeat(M)],
+    ['퍼센트가 이어진 비밀값', ['%2a'.repeat(85)], '%25'.repeat(M / 3)],
+    ['퍼센트뿐인 짧은 비밀값', ['%'.repeat(32)], '%25'.repeat(M / 3)],
+    ['앰퍼샌드가 이어진 비밀값', ['&'.repeat(32)], '&amp;'.repeat(M / 5)],
+    ['비슷한 비밀값 여러 개', Array.from({ length: 20 }, (_, i) => 'xyz'.repeat(80) + i), 'xyz'.repeat(M / 3)],
+    ['보통 비밀값 여러 개', Array.from({ length: 20 }, (_, i) => `S3cret!x${i}`), 'S3cret!'.repeat(M / 7)],
+  ];
+  const within = (work: () => unknown): void => {
+    const spent = cpuTimer();
+    try {
+      work();
+    } catch (e) {
+      expect(String(e)).toMatch(/너무 (길|복잡)/); // 다 살피지 못했으면 그대로 내보내지 않고 거절한다
+    }
+    expect(spent()).toBeLessThan(2000);
+  };
+  it.each(cases)('%s', (_name, values, text) => {
+    const r = redactorWith(Object.fromEntries(values.map((v, i) => [`s${i}`, v])));
+    within(() => r.text(text.slice(0, M)));
+    // 잘게 나뉜 글도 모두 합쳐 한 번으로 센다
+    const pieces = Array.from({ length: 100 }, (_, i) => text.slice(i * 10_000, (i + 1) * 10_000));
+    within(() => r.deep(pieces));
+  }, 30_000); // 재는 것은 CPU 시간이다. 컴퓨터가 바빠 오래 걸린 것으로 실패하지 않게 한다
+
+  it('흔한 비밀값은 백만 자에서도 거절하지 않고 가린다', () => {
+    const r = redactorWith({ pw: 'S3cret!x', card: '4111111111111111', long: 'k9Zp'.repeat(4) });
+    expect(r.text('4111 1111 '.repeat(M / 10 - 10) + 'S3cret!x')).toMatch(/‹pw›$/);
   });
 });

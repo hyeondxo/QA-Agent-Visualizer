@@ -1,6 +1,6 @@
-import type { ActionRequest, ProgramCheck } from '../core/types.js';
-import { StoppedError } from './engine.js';
-import type { BrowserEngine, LaunchOptions, PerformOptions, SnapElement, Snapshot } from './engine.js';
+import type { ActionRequest, DialogNotice, ProgramCheck } from '../core/types.js';
+import { PausedError, StoppedError } from './engine.js';
+import type { BrowserEngine, LaunchOptions, PerformOptions, PerformResult, SnapElement, Snapshot, UploadFile } from './engine.js';
 
 /** 신호가 오면 바로 끝나는 기다림 */
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -23,6 +23,7 @@ export class FakeEngine implements BrowserEngine {
   calls: string[] = [];
   inputs: ActionRequest[] = [];
   secrets: string[] = [];
+  files: UploadFile[] = [];
   masks: string[][] = [];
   checks: ProgramCheck[] = [];
 
@@ -44,17 +45,33 @@ export class FakeEngine implements BrowserEngine {
   onPerform?: () => void;
   onInput?: () => void;
   onScreenshot?: () => void;
+  /** 끼워진 틀 안의 요소를 흉내 낼 때, 그 틀의 주소 */
+  frameUrl?: string;
+  private onClosed?: () => void;
   private onBlocked?: (url: string) => void;
+  private onDialog?: (dialog: DialogNotice) => void;
 
   async launch(o: LaunchOptions): Promise<void> {
     this.denyPorts = o.denyPorts;
     this.hosts = o.hosts;
     this.onBlocked = o.onBlocked;
+    this.onClosed = o.onClosed;
+    this.onDialog = o.onDialog;
   }
 
   /** 목록 밖으로의 이동이 막힌 상황을 흉내 낸다 */
   block(url: string): void {
     this.onBlocked?.(url);
+  }
+
+  /** 화면이 대화 상자를 띄운 상황을 흉내 낸다 */
+  dialog(dialog: DialogNotice): void {
+    this.onDialog?.(dialog);
+  }
+
+  /** 사람이 창을 닫은 상황을 흉내 낸다 */
+  closeWindow(): void {
+    this.onClosed?.();
   }
 
   async snapshot(): Promise<Snapshot> {
@@ -69,18 +86,28 @@ export class FakeEngine implements BrowserEngine {
     await sleep(dwellMs, signal);
   }
 
-  async perform(req: ActionRequest, o: PerformOptions): Promise<void> {
+  async perform(req: ActionRequest, o: PerformOptions): Promise<PerformResult> {
     // 진짜 엔진처럼 요소를 찾는 동안 다른 일이 끼어들 틈을 둔다
     await new Promise((r) => setImmediate(r));
     this.onPerform?.();
     if (this.performError) throw this.performError;
     this.beforeGate?.();
-    o.beforeInput();
+    for (;;) {
+      try {
+        o.beforeInput(this.frameUrl ?? this.url);
+        break;
+      } catch (e) {
+        if (!(e instanceof PausedError)) throw e;
+        await o.resumed();
+      }
+    }
+    if (o.file) this.files.push(o.file);
     if (this.delayAfterGateMs !== undefined) await sleep(this.delayAfterGateMs, o.signal);
     this.calls.push('input');
     this.inputs.push(req);
     if (o.secret !== undefined) this.secrets.push(o.secret);
     this.onInput?.();
+    return {};
   }
 
   async check(c: ProgramCheck): Promise<{ ok: boolean; actual: string }> {
@@ -96,10 +123,6 @@ export class FakeEngine implements BrowserEngine {
 
   async fieldValues(): Promise<{ ref: string; value: string }[]> {
     return this.fields;
-  }
-
-  async frameUrl(): Promise<string> {
-    return this.url;
   }
 
   async screenshot(o: { maskRefs: string[] }): Promise<Buffer> {
