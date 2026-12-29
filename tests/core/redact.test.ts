@@ -111,20 +111,38 @@ it('스스로 겹쳐 나타나도 꼬리가 남지 않는다', () => {
 
 describe('걸리는 시간', () => {
   const run = '\\'.repeat(4);
-  it.each<[string, Record<string, string>, string]>([
-    ['역슬래시 10만 자', { pw: 'S3cret!x' }, '\\'.repeat(100_000)],
-    ['역슬래시 네 개가 이어진 비밀값과 역슬래시 200자', { pw: `${run}ab` }, '\\'.repeat(200)],
-    ['역슬래시로만 된 비밀값과 역슬래시 2만 자', { pw: `${run}${run}` }, '\\'.repeat(20_000)],
-    ['%25 사슬', { pw: '%%%%%%a' }, '%25'.repeat(20_000)],
-    ['&amp; 사슬', { pw: '&&&&&&a' }, '&amp;'.repeat(20_000)],
-    ['&#0 사슬', { pw: 'S3cret!x' }, `&#${'0'.repeat(100_000)}`],
-    ['나눠 쓴 숫자', { card: '11111111111111112' }, '1    '.repeat(20_000)],
-  ])('%s', (_name, secrets, text) => {
+  // 길이는 개발용 노트북에서 30~100ms(&#0 사슬은 1ms 아래)가 걸리게 정했다. 느린 실행기에서는 다섯 배까지 걸렸다.
+  // 제곱으로 느려지면 10만 자에 50억 걸음이 넘어 어느 컴퓨터에서도 1초를 넘는다
+  it.each<[string, Record<string, string>, string, number]>([
+    ['역슬래시 20만 자', { pw: 'S3cret!x' }, '\\', 200_000],
+    ['역슬래시 네 개가 이어진 비밀값과 역슬래시 20만 자', { pw: `${run}ab` }, '\\', 200_000],
+    ['역슬래시로만 된 비밀값과 역슬래시 10만 자', { pw: `${run}${run}` }, '\\', 100_000],
+    ['%25 사슬', { pw: '%%%%%%a' }, '%25', 100_000],
+    ['&amp; 사슬', { pw: '&&&&&&a' }, '&amp;', 100_000],
+    ['&#0 사슬', { pw: 'S3cret!x' }, '0', 200_000],
+    ['나눠 쓴 숫자', { card: '11111111111111112' }, '1    ', 40_000],
+  ])('%s', (_name, secrets, unit, times) => {
     const r = redactorWith(secrets);
-    r.text(text); // 처음 한 번은 엔진이 코드를 준비하는 시간이 섞인다
-    const spent = cpuTimer();
-    r.text(text);
-    expect(spent()).toBeLessThan(200);
+    /** 세 번 가운데 가장 빠른 것. 처음 한 번에는 엔진이 코드를 준비하는 시간이 섞인다 */
+    const cost = (n: number): number => {
+      const text = (unit === '0' ? '&#' : '') + unit.repeat(n);
+      let best = Infinity;
+      for (let i = 0; i < 3 && !(best > 1000 && i > 0); i++) {
+        const spent = cpuTimer();
+        r.text(text);
+        best = Math.min(best, spent());
+      }
+      return best;
+    };
+    // 짧은 것부터 늘려, 느린 코드면 오래 멈추지 않고 실패하게 한다
+    let before = Infinity;
+    for (const n of [times / 16, times / 4, times]) {
+      const now = cost(n);
+      expect(now).toBeLessThan(1000);
+      // 네 배로 늘리면 네 배쯤 걸려야 한다. 제곱이면 열여섯 배다. 아주 짧은 시간은 잴 때마다 달라 100ms를 더 준다
+      expect(now).toBeLessThan(before * 10 + 100);
+      before = now;
+    }
   });
 
   it('상한보다 긴 글은 가리지 않은 채 돌려주지 않고 거절한다', () => {
