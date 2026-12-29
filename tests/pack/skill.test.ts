@@ -7,10 +7,10 @@ import type { ReplyField, ReplyFields } from '../../src/cli/replies.js';
 import { parsePlan, STATES } from '../../src/core/plan.js';
 import { validAction } from '../../src/daemon/requests.js';
 import { isolateHome, tempDir } from '../daemon/helpers.js';
-import { blocks, commandLines, inline, planFormat, rows, section, skill, SKILL_DIR, words } from './guide.js';
+import { blocks, commandLines, fixed, inline, notionReport, planFormat, rows, section, skill, SKILL_DIR, words } from './guide.js';
 
 isolateHome();
-const guides = { 'SKILL.md': skill, 'plan-format.md': planFormat };
+const guides = { 'SKILL.md': skill, 'plan-format.md': planFormat, 'notion-report.md': notionReport };
 const header = /^---\n([\s\S]*?)\n---\n/.exec(skill)![1]!;
 const field = (name: string): string => new RegExp(`^${name}: (.*)$`, 'm').exec(header)![1]!;
 
@@ -44,11 +44,7 @@ describe('지침의 모양', () => {
   });
 });
 
-// 뜻이 뒤집힌 문장은 프로그램이 알아볼 수 없다. 규칙은 글자까지 고정해, 고치려면 tests/pack/rules.md를 함께 고치게 한다
 describe('지침의 규칙', () => {
-  const rules = readFileSync('tests/pack/rules.md', 'utf8');
-  const titles = [...rules.matchAll(/^## (.+)$/gm)].map((m) => m[1]!);
-
   it('절이 정해진 순서로 있고, 모르는 절이 없다', () => {
     expect([...skill.matchAll(/^##+ .+$/gm)].map((m) => m[0])).toEqual([
       '## 언제나 지키는 것', '## 절대 하지 않는 것', '## 시작하기 전에', '## 순서', '### 1. 주행을 연다', '### 2. 계획서를 만든다', '### 3. 제출하고 승인을 기다린다',
@@ -56,14 +52,17 @@ describe('지침의 규칙', () => {
     ]);
   });
 
-  it.each(titles.filter((t) => t !== '다른 절의 규칙'))('"%s"의 본문이 고정한 글과 같다', (title) => {
-    expect(section(skill, title)).toBe(section(rules, title));
+  // 끼워 넣은 문장이나 뜻이 뒤집힌 문장은 프로그램이 알아볼 수 없어, 글 전체를 고정한다
+  it.each([['SKILL.md', 'skill'], ['references/plan-format.md', 'plan-format'], ['references/notion-report.md', 'notion-report'], ['examples/demo-plan.json', 'demo-plan']])(
+    '%s 전체가 고정한 글과 글자까지 같다', (file, copy) => expect(readFileSync(join(SKILL_DIR, file), 'utf8')).toBe(fixed(copy)));
+
+  it('에이전트가 읽는 파일이 모두 고정돼 있다', () => {
+    expect(readdirSync(SKILL_DIR, { recursive: true, encoding: 'utf8' }).filter((f) => /\.\w+$/.test(f)).sort()).toEqual(
+      ['SKILL.md', 'examples/demo-plan.json', 'references/notion-report.md', 'references/plan-format.md']);
   });
 
-  it('다른 절에 있는 규칙도 고정한 글 그대로 있다', () => {
-    const lines = section(rules, '다른 절의 규칙').split('\n').filter(Boolean);
-    expect(lines.length).toBeGreaterThan(10);
-    for (const line of lines) expect(skill.split('\n')).toContain(line);
+  it('노션에 적는 지침은 특정한 연결의 도구 이름이나 실제 노션 주소를 적지 않는다', () => {
+    for (const text of Object.values(guides)) expect(text).not.toMatch(/mcp__|notion-(?!report)[a-z]+|notion\.(so|site|com)/i);
   });
 
   it('사람용 명령은 하나도 빠짐없이 이름을 들어 금한다', () => {
@@ -162,8 +161,10 @@ describe('지침과 실제 명령', () => {
   const identifiers = (text: string): string[] => inline(text).filter((s) => /^[a-z]+([A-Z_][A-Za-z]*)*$/.test(s));
 
   it('본문에 이름을 든 속성, 값, 코드가 모두 실제 목록에 있다', () => {
-    const known = new Set([...Object.values(REPLIES).flatMap((r) => vocabulary(r)), ...Object.keys(ERROR_CODES), 'code', 'message', 'qav', 'null', 'false', 'http', 'https', 'prompt', 'beforeunload', 'confirm', ...planWords, ...roles]);
+    const known = new Set([...Object.values(REPLIES).flatMap((r) => vocabulary(r)), ...Object.keys(ERROR_CODES), 'code', 'message', 'qav', 'null', 'false', 'http', 'https', 'prompt', 'beforeunload', 'confirm', ...AGENT_COMMANDS.find((c) => c.name === 'act')!.argument!.split('|'), ...planWords, ...roles]);
     for (const word of identifiers(skill)) expect([...known], word).toContain(word);
+    // 노션에 적는 지침은 qav report의 답만 본다
+    for (const word of identifiers(notionReport)) expect([...vocabulary(REPLIES.report), 'qav'], word).toContain(word);
     for (const word of identifiers(planFormat)) expect([...planWords, ...roles], word).toContain(word);
   });
 
@@ -245,6 +246,34 @@ describe('허용하는 명령', () => {
     const named = (decision: string): string[] => rules.filter((r) => r.decision === decision).flatMap((r) => r.names).sort();
     expect(named('allow')).toEqual([...AGENT_RULES].sort());
     expect(named('forbidden')).toEqual([...HUMAN_RULES].sort());
+  });
+
+  it('문서에 적힌 qav 명령을 실제 qav가 받아들인다', () => {
+    const lines = commandLines(guide).filter((l) => /^qav [a-z]/.test(l));
+    expect(lines).toEqual(['qav secret set demo-password --host 127.0.0.1']);
+    for (const l of lines) parseArgs(words(l).slice(1));
+    const spans = inline(guide).filter((s) => /^qav [a-z]/.test(s));
+    expect(spans.length).toBeGreaterThan(4);
+    for (const span of spans) parseArgs([...words(span).slice(1), '--help']);
+  });
+
+  it('사람이 그대로 붙여 넣을 설치와 확인 명령은 정해 둔 것뿐이다', () => {
+    expect(blocks(guide, 'sh').flatMap((b) => b.trimEnd().split('\n'))).toEqual([
+      'git clone https://github.com/hyeondxo/QA-Agent-Visualizer.git', 'cd QA-Agent-Visualizer', 'npm ci', 'npm run build', 'npm install -g .', 'qav --version',
+      "npm install -g 'git+https://github.com/hyeondxo/QA-Agent-Visualizer.git#<40자 커밋 번호>'",
+      'qav secret set demo-password --host 127.0.0.1',
+      "claude plugin marketplace add 'hyeondxo/QA-Agent-Visualizer#main'", 'claude plugin install qav@qa-agent-visualizer',
+      'claude plugin marketplace update qa-agent-visualizer', 'claude plugin update qav@qa-agent-visualizer',
+      'mkdir -p ~/.agents/skills', 'cp -R plugin/skills/qav-browser-qa ~/.agents/skills/',
+      'codex plugin marketplace add hyeondxo/QA-Agent-Visualizer --ref main', 'codex plugin add qav@qa-agent-visualizer',
+      'codex execpolicy check --pretty --rules ~/.codex/rules/default.rules -- qav snapshot',
+      'codex execpolicy check --pretty --rules ~/.codex/rules/default.rules -- qav secret list',
+    ]);
+    // 언어를 적지 않은 코드 블록으로 비켜 가지 못하게 한다
+    expect(blocks(guide)).toHaveLength(blocks(guide, 'sh').length + 2);
+    expect(inline(guide).filter((s) => /^(claude|codex|git|npm|npx|curl|sh|sudo) /.test(s))).toEqual([
+      'git pull', 'npm ci', 'npm run build', 'claude --plugin-dir ./plugin', 'sh -c', 'npm install -g .', 'claude plugin validate --strict',
+    ]);
   });
 
   it('묻지 않게 하는 넓은 설정을 권하지 않는다', () => {

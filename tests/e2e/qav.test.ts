@@ -1,9 +1,9 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { startDemo } from '../../demo/server.js';
 import { main } from '../../src/cli/main.js';
 import { homeDir, runDir } from '../../src/core/paths.js';
@@ -11,7 +11,7 @@ import { MemorySecretStore } from '../../src/core/secrets.js';
 import { alive } from '../../src/daemon/info.js';
 import type { DaemonInfo } from '../../src/daemon/info.js';
 import { PlaywrightEngine } from '../../src/engine/playwright.js';
-import { isolateHome, tempDir } from '../daemon/helpers.js';
+import { isolateHome, sleep, tempDir } from '../daemon/helpers.js';
 import { descendants } from '../daemon/processes.js';
 import { daemon } from '../daemon/server-helpers.js';
 import { shell } from './shell.js';
@@ -19,6 +19,21 @@ import { shell } from './shell.js';
 /** 빌드한 qav 명령과 보이지 않는 진짜 브라우저로 처음부터 끝까지 돈다 */
 isolateHome();
 const PASSWORD = 'made-up-pass-1';
+
+/** 이 시험의 데이터 폴더를 쓰는 데몬들. 명령이 띄웠지만 daemon.json에 없는 것까지 본다 */
+const daemons = (home = homeDir()): number[] =>
+  execFileSync('ps', ['axeww', '-o', 'pid=,command='], { encoding: 'utf8', maxBuffer: 1 << 26 }).split('\n')
+    .filter((l) => l.includes('dist/daemon/process.js') && l.includes(`QAV_HOME=${home}`)).map((l) => Number.parseInt(l, 10));
+
+/** 어디에서 실패해도, 띄운 데몬과 그 브라우저가 다 끝난 뒤에 다음으로 간다 */
+function leaveNothing(): void {
+  const home = homeDir();
+  onTestFinished(async () => {
+    const left = daemons(home).flatMap((pid) => [pid, ...descendants(pid).map((p) => p.pid)]);
+    for (const pid of daemons(home)) process.kill(pid, 'SIGTERM');
+    await expect.poll(() => left.filter(alive)).toEqual([]);
+  });
+}
 
 it('일반 화면, 끼워진 틀, 새 탭, 파일 올리기를 명령만으로 한 바퀴 돈다', async () => {
   const demo = await startDemo();
@@ -140,20 +155,20 @@ it('일반 화면, 끼워진 틀, 새 탭, 파일 올리기를 명령만으로 �
 }, 90_000);
 
 describe('떨어진 데몬', () => {
+  beforeEach(leaveNothing);
+
   it('디버그 출력을 켜는 환경 변수가 있어도 로그에 아무것도 남지 않는다', async () => {
     const elsewhere = join(tempDir(), 'x.log'); // Playwright는 이것이 있으면 디버그 글을 여기에 쓴다
     for (const [name, v] of [['DEBUG', '*'], ['NODE_DEBUG', 'http,net,stream'], ['DEBUG_FILE', elsewhere]] as const) vi.stubEnv(name, v);
     const { ok } = shell();
     await ok('start', '--name', '연습', '--hosts', '127.0.0.1', '--profile', 'demo');
     const { pid } = JSON.parse(readFileSync(join(homeDir(), 'daemon.json'), 'utf8')) as DaemonInfo;
-    onTestFinished(() => void (alive(pid) && process.kill(pid, 'SIGTERM')));
     await ok('status');
     process.kill(pid, 'SIGTERM');
     await expect.poll(() => alive(pid)).toBe(false);
     expect(readFileSync(join(homeDir(), 'daemon.log'), 'utf8')).toBe('');
     // 데몬을 직접 띄워도 Playwright를 읽기 전에 지운다
     const child = spawn(process.execPath, [resolve('dist/daemon/process.js')], { env: { ...process.env, QAV_HEADLESS: '1' } });
-    onTestFinished(() => void child.kill('SIGTERM'));
     let said = '';
     child.stderr.on('data', (d: Buffer) => (said += d.toString()));
     await expect.poll(async () => (await ok('status')).state).not.toBe('no_daemon');
@@ -169,12 +184,29 @@ describe('떨어진 데몬', () => {
     const { qav } = shell();
     const replies = await Promise.all([1, 2, 3, 4].map(() => qav('start', '--name', '연습', '--hosts', '127.0.0.1', '--profile', 'demo')));
     const { pid } = JSON.parse(readFileSync(join(homeDir(), 'daemon.json'), 'utf8')) as DaemonInfo;
-    onTestFinished(() => void (alive(pid) && process.kill(pid, 'SIGTERM')));
     expect(replies.filter((r) => r.code === 0)).toHaveLength(1);
     expect(readdirSync(join(homeDir(), 'runs'))).toHaveLength(1);
     expect(readFileSync(join(homeDir(), 'daemon.log'), 'utf8')).toMatch(/^(띄우지 못함: 이미 도는 데몬이 있습니다\n)*$/);
+    // 늦게 뜬 데몬이 남아 있으면 이 데몬이 끝난 뒤에 그 자리를 얻어 저절로 돈다
+    await expect.poll(() => daemons()).toEqual([pid]);
     process.kill(pid, 'SIGTERM');
     await expect.poll(() => alive(pid)).toBe(false);
+  });
+
+  it('띄우는 사이에 다른 데몬을 찾았으면 띄운 것을 거두고, 띄운 것이 그 데몬이면 둔다', async () => {
+    const { spawnDaemon } = (await import(resolve('dist/cli/client.js'))) as typeof import('../../src/cli/client.js');
+    vi.stubEnv('QAV_HEADLESS', '1');
+    const [other, mine] = [new AbortController(), new AbortController()];
+    const ended = spawnDaemon(other.signal);
+    other.abort(process.pid);
+    await ended;
+    expect(existsSync(join(homeDir(), 'daemon.json'))).toBe(false);
+    void spawnDaemon(mine.signal);
+    await expect.poll(() => existsSync(join(homeDir(), 'daemon.json'))).toBe(true);
+    const [pid] = daemons();
+    mine.abort(pid);
+    await sleep(300);
+    expect(daemons()).toEqual([pid]);
   });
 
   it('start가 띄우고, 명령이 끝나도 돌고, 열쇠값을 남기지 않고, stop-daemon에 브라우저까지 정리한다', async () => {
@@ -182,7 +214,6 @@ describe('떨어진 데몬', () => {
     expect(await ok('status')).toEqual({ state: 'no_daemon' });
     await ok('start', '--name', '연습', '--hosts', '127.0.0.1', '--profile', 'demo');
     const info = JSON.parse(readFileSync(join(homeDir(), 'daemon.json'), 'utf8')) as DaemonInfo;
-    onTestFinished(() => void (alive(info.pid) && process.kill(info.pid, 'SIGTERM')));
     expect(Object.keys(info).sort()).toEqual(['agentToken', 'pid', 'port']);
     expect(await ok('status')).toMatchObject({ state: 'active', phase: 'awaiting_plan' });
     const children = descendants(info.pid);

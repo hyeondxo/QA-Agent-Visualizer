@@ -196,6 +196,5 @@ QA 에이전트가 브라우저를 스스로 몰며 시험할 때, 돌린 사람
 
 ## 7. 다음 단계
 
-- 실제 에이전트가 [지침](../plugin/skills/qav-browser-qa/SKILL.md)을 따라 도는 것의 확인
-- 노션에 보고서 적기. 에이전트가 자기 노션 연결로 적고, 이 도구는 노션의 열쇠를 갖지 않습니다.
+- 실제 에이전트가 [지침](../plugin/skills/qav-browser-qa/SKILL.md)을 따라 돌고 노션에 보고서를 적는 것의 [확인](verification/agent-pack.md). 노션에는 에이전트가 자기 노션 연결로 적고, 이 도구는 노션의 열쇠를 갖지 않습니다.
 - Windows와 Linux에서의 확인

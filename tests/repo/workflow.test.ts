@@ -27,7 +27,7 @@ jobs:
     name: check ($\{{ matrix.os }}, node $\{{ matrix.node }})
     runs-on: $\{{ matrix.os }}
     timeout-minutes: 15
-    # ubuntu에서는 아직 확인한 적이 없어, 통과가 이어질 때까지 실패해도 막지 않는다
+    # ubuntu에서는 통과가 이어질 때까지 실패해도 막지 않는다
     continue-on-error: $\{{ matrix.optional == true }}
     strategy:
       fail-fast: false
@@ -52,6 +52,11 @@ jobs:
       - name: Chromium과 OS 라이브러리 내려받기
         if: runner.os == 'Linux'
         run: npx --no-install playwright install --with-deps chromium
+      # ubuntu는 Chromium의 샌드박스에 필요한 사용자 이름공간을 막아 둔다. 샌드박스를 끄는 대신, 쓰고 버리는 이 실행기에서만 그 제한을 푼다
+      # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
+      - name: Chromium의 샌드박스가 뜨게 하기
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: 타입 검사
         run: npm run typecheck
       - name: 빌드
@@ -94,6 +99,7 @@ describe('자동 검사의 워크플로', () => {
     const runs = values('run');
     expect(runs.length).toBeGreaterThan(0);
     for (const r of runs) {
+      if (r === 'sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0') continue; // 관리자 권한으로 도는 것은 이 한 줄뿐이다
       expect(r).toMatch(/^(npm|npx) /);
       expect(r).not.toMatch(/\$\{\{|&&|\|\||[;|>]/);
     }
@@ -103,7 +109,7 @@ describe('자동 검사의 워크플로', () => {
     for (const r of values('run').filter((r) => r.includes('npx'))) expect(r).toMatch(/^npx --no-install /);
   });
 
-  it('macOS는 실패하면 막고, 처음 도는 ubuntu만 실패를 허용한다', () => {
+  it('macOS는 실패하면 막고, ubuntu만 실패를 허용한다', () => {
     const matrix = lines.filter((l) => l.includes('{ os:'));
     expect(matrix.map((l) => [/os: ([a-z]+)/.exec(l)![1], /node: (\d+)/.exec(l)![1], l.includes('optional: true')])).toEqual([
       ['macos', '22', false], ['macos', '24', false], ['ubuntu', '24', true],

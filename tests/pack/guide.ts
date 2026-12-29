@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs';
 export const SKILL_DIR = 'plugin/skills/qav-browser-qa';
 export const skill = readFileSync(`${SKILL_DIR}/SKILL.md`, 'utf8');
 export const planFormat = readFileSync(`${SKILL_DIR}/references/plan-format.md`, 'utf8');
+export const notionReport = readFileSync(`${SKILL_DIR}/references/notion-report.md`, 'utf8');
+
+/** 고정한 글의 사본. 원본을 고치면 함께 고친다(tests/pack/fixed/README.md) */
+export const fixed = (name: string): string => readFileSync(`tests/pack/fixed/${name}.txt`, 'utf8');
 
 /** ``` 사이의 글. lang을 적으면 그 종류만 */
 export const blocks = (markdown: string, lang?: string): string[] =>

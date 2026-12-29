@@ -17,7 +17,7 @@ jobs:
     name: check (${{ matrix.os }}, node ${{ matrix.node }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
-    # ubuntu에서는 아직 확인한 적이 없어, 통과가 이어질 때까지 실패해도 막지 않는다
+    # ubuntu에서는 통과가 이어질 때까지 실패해도 막지 않는다
     continue-on-error: ${{ matrix.optional == true }}
     strategy:
       fail-fast: false
@@ -42,6 +42,11 @@ jobs:
       - name: Chromium과 OS 라이브러리 내려받기
         if: runner.os == 'Linux'
         run: npx --no-install playwright install --with-deps chromium
+      # ubuntu는 Chromium의 샌드박스에 필요한 사용자 이름공간을 막아 둔다. 샌드박스를 끄는 대신, 쓰고 버리는 이 실행기에서만 그 제한을 푼다
+      # https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md
+      - name: Chromium의 샌드박스가 뜨게 하기
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: 타입 검사
         run: npm run typecheck
       - name: 빌드

@@ -26,7 +26,7 @@ export interface CliIo {
   stdin: NodeJS.ReadableStream & { isTTY?: boolean };
   /** 시험에서 바꿔 끼우는 것 */
   secrets?: SecretStore;
-  spawnDaemon?: () => Promise<void> | void;
+  spawnDaemon?: (found: AbortSignal) => Promise<void> | void;
 }
 
 type Run = (p: Parsed, io: CliIo) => Promise<object>;

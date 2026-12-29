@@ -47,6 +47,8 @@ export class Input {
     private readonly frame: Frame,
     private readonly el: Handle,
     private readonly o: PerformOptions,
+    /** 파일을 넘겨도 되는 틀의 주소인지 */
+    private readonly takesFiles: (url: string) => boolean,
   ) {}
 
   /** 할 수 없는 요소면 준비를 기다리지 않고 바로 알린다. 기다린 뒤에 보면 조작 실수가 사이트의 실패로 남는다 */
@@ -165,13 +167,18 @@ export class Input {
     const direct = input.asElement() as Handle | null;
     if (direct && (await direct.evaluate((el) => el instanceof HTMLInputElement && el.type === 'file'))) {
       return this.pass(
-        () => this.ready(() => direct.waitForElementState('enabled', this.limits()), 'not_ready'),
+        async () => {
+          this.assertTakesFiles(this.frame);
+          await this.ready(() => direct.waitForElementState('enabled', this.limits()), 'not_ready');
+        },
         () => direct.setInputFiles(payload, { timeout: READY_MS }),
       );
     }
     const chooser = await this.openChooser();
     if (!chooser) throw new EngineError('wrong_element');
-    await this.pass(async () => {}, () => chooser.setFiles(payload, { timeout: READY_MS }));
+    // 누른 버튼이 다른 틀의 파일 칸을 열었을 수 있다. 그 칸이 든 틀에 넘어간다
+    const owner = await chooser.element().ownerFrame();
+    await this.pass(async () => this.assertTakesFiles(owner), () => chooser.setFiles(payload, { timeout: READY_MS }));
   }
 
   /**
@@ -191,7 +198,10 @@ export class Input {
       }, async (at) => {
         const choosing = new Promise<FileChooser>((r) => (arrived = r));
         await this.page.mouse.click(at.x, at.y);
-        return bounded(choosing, { ms: NOW_MS, signal: this.o.signal }).catch(() => undefined);
+        return bounded(choosing, { ms: NOW_MS, signal: this.o.signal }).catch((e) => {
+          if (e instanceof StoppedError) throw e;
+          return undefined;
+        });
       });
     } finally {
       release();
@@ -226,6 +236,10 @@ export class Input {
       throw engineError(e, kind);
     }
     this.assertGoing();
+  }
+
+  private assertTakesFiles(frame: Frame | null): void {
+    if (!frame || !this.takesFiles(frameAddress(frame))) throw new EngineError('outside');
   }
 
   private limits(): { timeout: number; signal: AbortSignal } {

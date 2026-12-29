@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { Redactor } from '../../src/core/redact.js';
 import { MAX_CHARS, MAX_EVENTS } from '../../src/daemon/recorder.js';
 import { RunController } from '../../src/daemon/run.js';
-import { approved, click, code, isolateHome, options, plan, sleep } from './helpers.js';
+import { cpuTimer } from '../core/cpu.js';
+import { approved, called, click, code, isolateHome, options, plan, sleep } from './helpers.js';
 import { driving } from './server-helpers.js';
 
 isolateHome();
@@ -47,23 +49,112 @@ describe('주행 하나의 크기', () => {
     expect(run.view().phase).toBe('finalized');
   });
 
-  it('글이 많이 쌓인 주행에 비밀값을 새로 등록해도, 다시 가리는 동안 멈춤이 바로 듣는다', async () => {
-    const s = await driving(plan);
+  /** 다시 가릴 글이 많이 쌓인 주행. 비밀값을 하나 더 등록하면 이것을 모두 다시 가린다 */
+  const heavy = async (count: number, dwellMs = 0) => {
+    const s = await driving(plan, { dwellMs });
     for (let i = 0; i < 20; i++) s.secrets.set(`more-${i}`, `made-up-value-${i}`, []);
-    for (let i = 0; i < 400; i++) await s.d.host.current()!.check('1', 1, { verdict: 'fail', reason: `${i} ${'ma%6D'.repeat(790)}` });
-    s.secrets.set('late', 'late-value', []);
-    const from = performance.now();
-    const state = s.ui('state');
+    for (let i = 0; i < count; i++) await s.d.host.current()!.check('1', 1, { verdict: 'fail', reason: `${i} ${'ma%6D'.repeat(790)}` });
+    return { ...s, late: () => s.secrets.set('late', 'late-value', []) };
+  };
+
+  it('글이 많이 쌓인 주행에 비밀값을 새로 등록해도, 다시 가리는 동안 멈춤이 바로 듣는다', async () => {
+    const s = await heavy(400);
+    s.late();
+    // 다시 가리는 일을 붙잡고 했으면 그것을 기다리는 state가 먼저 답한다
+    const answered: string[] = [];
+    const state = s.ui('state').then((r) => (answered.push('state'), r));
     const acting = s.agent('act', { request: click });
-    await sleep(50);
-    await s.ui('stop', {});
-    expect(performance.now() - from).toBeLessThan(500);
+    for (let i = 0; i < 3; i++) await s.agent('ping').then(() => answered.push('ping'));
+    await s.ui('stop', {}).then(() => answered.push('stop'));
     expect((await acting).body.code).toBe('stopped');
     expect(s.engine().inputs).toEqual([]);
     expect((await state).status).toBe(200);
+    expect(answered).toEqual(['ping', 'ping', 'ping', 'stop', 'state']);
   });
 
-  it('상한 가까이 찬 주행에서 보고서를 되풀이해 불러도, 멈춤은 1초 안에 답하고 그 뒤로 입력이 나가지 않는다', async () => {
+  describe('액션이나 확인이 기다리는 사이에 비밀값을 새로 등록해도, 멈춤이 바로 듣고 입력이 나가지 않는다', () => {
+    /** 다시 가리기 시작하거나 입력이 나가 버리면 멈춤을 보낸다 */
+    const stopWhenWarming = async (s: Awaited<ReturnType<typeof heavy>>, begin: () => void): Promise<void> => {
+      const engine = s.engine();
+      const warming = new Promise<void>((resolve) => {
+        const warm = Redactor.prototype.warm;
+        vi.spyOn(Redactor.prototype, 'warm').mockImplementation(function (this: Redactor, ...args) {
+          resolve();
+          return warm.apply(this, args);
+        });
+        engine.onInput = resolve;
+        const check = engine.check.bind(engine);
+        engine.check = (c) => (resolve(), check(c));
+      });
+      onTestFinished(() => void vi.restoreAllMocks());
+      s.late();
+      begin();
+      await warming;
+      await s.ui('stop', {});
+    };
+
+    it('일시중지한 채 액션을 부른 뒤', async () => {
+      const s = await heavy(250);
+      await s.ui('pause', {});
+      const acting = s.agent('act', { request: click });
+      await sleep(100);
+      await stopWhenWarming(s, () => void s.ui('resume', {}));
+      expect((await acting).body.code).toBe('stopped');
+      expect(s.engine().inputs).toEqual([]);
+    });
+
+    it('말풍선을 보여 주는 틈에', async () => {
+      const s = await heavy(250, 300);
+      const pointed = called(s.engine(), 'point');
+      const acting = s.agent('act', { request: click });
+      await pointed();
+      await stopWhenWarming(s, () => {});
+      expect((await acting).body.code).toBe('stopped');
+      expect(s.engine().inputs).toEqual([]);
+    });
+
+    it('관문 앞에서 일시중지에 붙잡힌 사이에', async () => {
+      const s = await heavy(250);
+      const held = new Promise<void>((resolve) => {
+        s.engine().beforeGate = () => {
+          s.d.host.current()!.pause();
+          setTimeout(resolve, 100);
+        };
+      });
+      const acting = s.agent('act', { request: click });
+      await held;
+      await stopWhenWarming(s, () => void s.ui('resume', {}));
+      expect((await acting).body.code).toBe('stopped');
+      expect(s.engine().inputs).toEqual([]);
+    });
+
+    it('일시중지한 채 확인을 부른 뒤', async () => {
+      const s = await heavy(250);
+      await s.ui('pause', {});
+      const checking = s.agent('check', { caseId: '1', index: 0 });
+      await sleep(100);
+      await stopWhenWarming(s, () => void s.ui('resume', {}));
+      expect((await checking).body.code).toBe('stopped');
+      expect(s.engine().checks).toEqual([]);
+    });
+  });
+
+  it('다시 가리는 사이에 다시 일시중지하면, 재개할 때까지 입력하지 않는다', async () => {
+    const s = await heavy(250);
+    await s.ui('pause', {});
+    const acting = s.agent('act', { request: click });
+    await sleep(100);
+    s.late();
+    await s.ui('resume', {});
+    await s.ui('pause', {});
+    await s.ui('state');
+    await sleep(100);
+    expect(s.engine().inputs).toEqual([]);
+    await s.ui('resume', {});
+    expect((await acting).body.ok).toBe(true);
+  });
+
+  it('상한 가까이 찬 주행에서 보고서를 되풀이해 불러도, 멈춤이 밀리지 않고 그 뒤로 입력이 나가지 않는다', async () => {
     const s = await driving(plan, { dwellMs: 400 });
     for (let i = 0; i < 20; i++) s.secrets.set(`more-${i}`, `made-up-value-${i}`, []);
     const run = s.d.host.current()!;
@@ -75,14 +166,15 @@ describe('주행 하나의 크기', () => {
     });
     const acting = s.agent('act', { request: click });
     await sleep(100);
-    const timed = async (work: () => Promise<unknown>): Promise<number> => {
-      const from = performance.now();
+    /** 답이 올 때까지 이 프로세스가 쓴 계산 시간. 데몬도 이 프로세스에서 돌아, 앞에서 붙잡은 일이 모두 들어간다 */
+    const cost = async (work: () => Promise<unknown>): Promise<number> => {
+      const spent = cpuTimer();
       await work();
-      return performance.now() - from;
+      return spent();
     };
-    expect(await timed(() => s.ui('stop', {}))).toBeLessThan(1000);
+    expect(await cost(() => s.ui('stop', {}))).toBeLessThan(1000);
     // 끝난 주행의 보고서를 만드는 동안에도 다른 요청이 밀리지 않는다
-    for (let i = 0; i < 10; i++) expect(await timed(() => s.agent('ping'))).toBeLessThan(1000);
+    for (let i = 0; i < 10; i++) expect(await cost(() => s.agent('ping'))).toBeLessThan(1000);
     calling = false;
     await Promise.all(calls);
     expect((await acting).body.code).toBe('stopped');

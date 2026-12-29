@@ -35,6 +35,7 @@ it('plugin 폴더에는 지침과 선언뿐이다', () => {
     'plugin.json',
     'skills/qav-browser-qa/SKILL.md',
     'skills/qav-browser-qa/examples/demo-plan.json',
+    'skills/qav-browser-qa/references/notion-report.md',
     'skills/qav-browser-qa/references/plan-format.md',
   ]);
   for (const f of files) {

@@ -5,6 +5,8 @@ const SENSITIVE = ['auth', 'key', 'code', 'jwt', 'saml', 'ticket', 'token', 'sec
 const SENSITIVE_WORD = /^(?:pin|otp)s?$/;
 const WEB = new Set(['http', 'https', 'ws', 'wss']);
 const MAX_NESTING = 3;
+/** 이름 사이에 끼워 못 알아보게 하는, 보이지 않는 글자. 뒤의 것들은 인코딩한 것을 decode가 바이트로 푼 모양이다 */
+const HIDDEN = /\p{Default_Ignorable_Code_Point}|\p{Cf}|\xe2\x80[\x8b-\x8f\xaa-\xae]|\xe2\x81[\xa0-\xaf]|\xef\xbb\xbf|\xc2\xad/gu;
 
 /** 겹쳐 인코딩한 것까지 푼다. 이름을 알아보는 데만 쓰므로 영문이 아닌 글자는 깨져도 된다 */
 function decode(s: string): string {
@@ -16,7 +18,7 @@ function decode(s: string): string {
 }
 
 function sensitive(name: string): boolean {
-  const plain = decode(name);
+  const plain = decode(name).replace(HIDDEN, '');
   const lower = plain.toLowerCase();
   if (SENSITIVE.some((word) => lower.includes(word))) return true;
   return plain
@@ -48,16 +50,17 @@ const eachPair = (s: string, separators: RegExp): string => s.split(separators).
  */
 export function cleanUrl(url: string): string {
   const s = url.replace(/[\t\r\n]/g, '').trim();
-  const scheme = /^([a-z][a-z0-9+.-]*):(?!\d)/i.exec(s)?.[1];
+  const scheme = /^([a-z][a-z0-9+.-]*)[:：](?!\d)/i.exec(s)?.[1];
   if (scheme?.toLowerCase() === 'about') return s;
   if (scheme && !WEB.has(scheme.toLowerCase())) return `${scheme.toLowerCase()}:…`;
 
-  let rest = scheme ? s.slice(scheme.length + 1).replace(/^[\\/]+/, '') : s;
+  const start = scheme ? `${scheme}://` : /^\/\//.test(s) ? '//' : ''; // 이름 없이 //로 시작하는 주소도 있다
+  let rest = scheme ? s.slice(scheme.length + 1).replace(/^[\\/／]+/, '') : s.slice(start.length);
   const hash = rest.indexOf('#');
   if (hash >= 0) rest = rest.slice(0, hash);
   const question = rest.indexOf('?');
   let path = question < 0 ? rest : rest.slice(0, question);
-  if (scheme) {
+  if (start) {
     const slash = path.search(/[\\/]/);
     const authority = slash < 0 ? path : path.slice(0, slash);
     const at = authority.lastIndexOf('@') + 1;
@@ -65,11 +68,11 @@ export function cleanUrl(url: string): string {
     path = (/["<>]/.test(authority.slice(0, at)) ? `${MASK}@` : '') + path.slice(at);
   }
   const query = question < 0 ? '' : `?${eachPair(rest.slice(question + 1), /([&;])/)}`;
-  return `${scheme ? `${scheme}://` : ''}${eachPair(path, /([;/\\])/)}${query}`;
+  return `${start}${eachPair(path, /([;/\\])/)}${query}`;
 }
 
 /** 주소의 시작. 낱말의 경계를 보지 않는다. _www.나 1www.도 다른 도구에서는 주소로 읽힌다 */
-const START = String.raw`(?:[a-z][a-z0-9+.-]{0,30}:[\\/]{2}|(?:https?|wss?):[\\/]|www\.)`;
+const START = String.raw`(?:[a-z][a-z0-9+.-]{0,30}[:：][\\/／]{2}|(?:https?|wss?)[:：][\\/／]|www[.。．｡]|//(?=[^\s/?#"<>]{1,250}\.[a-z0-9])|(?:mailto|xmpp):(?=[^\s?]{1,250}\?))`;
 /** 따옴표나 <>가 끼어도 빈칸까지는 주소로 본다. 그 바로 뒤에서 다른 주소가 시작하면 거기서 나눈다 */
 const URLS = new RegExp(String.raw`${START}(?:(?!["<>]${START})\S)+`, 'gi');
 /** 주소를 감싼 것. 작은따옴표는 주소에도 쓰이므로 맨 끝의 하나만 본다 */

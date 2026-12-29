@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
-const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { encoding: 'utf8' }).split('\n').filter((f) => f && !/\.png$/.test(f));
+const files = execFileSync('git', ['ls-files', '-co', '--exclude-standard'], { encoding: 'utf8' }).split('\n').filter((f) => f && !/\.png$/.test(f) && existsSync(f)); // 지웠지만 아직 커밋하지 않은 것은 뺀다
 
 /** 낱말의 목록을 저장소에 적지 않으려고 환경 변수로 받는다. 비어 있으면 돌지 않는다 */
 const words = (process.env.QAV_FORBIDDEN_WORDS ?? '').split(',').map((w) => w.trim()).filter(Boolean);

@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { runDir } from '../../src/core/paths.js';
@@ -8,13 +9,18 @@ import { plain } from '../../src/report/markdown.js';
 import { counts } from '../../src/ui/labels.js';
 import { EngineError } from '../../src/engine/engine.js';
 import type { RunController } from '../../src/daemon/run.js';
-import { approved as drive, cells, click, isolateHome, plan, SECRET, sceneOf } from '../daemon/helpers.js';
+import { approved as drive, cells, click, isolateHome, plan, SECRET, sceneOf, setup as prepare, tempDir } from '../daemon/helpers.js';
 
 isolateHome();
 
 let current: RunController;
 const approved = (...o: Parameters<typeof drive>) => {
   const s = drive(...o);
+  current = s.run;
+  return s;
+};
+const setup = (...o: Parameters<typeof prepare>) => {
+  const s = prepare(...o);
   current = s.run;
   return s;
 };
@@ -258,7 +264,44 @@ describe('보고서에 빠지는 것이 없다', () => {
     await run.act({ caseId: '2', step: 0, say: '보기', kind: 'click', ref: 'e1' });
     await run.act({ ...click, step: 1 });
     run.stop();
-    expect((await read())).toContain('액션이 없는 계획 줄: 1. 비밀번호 입력');
+    expect((await read())).toMatch(/액션이 없는 계획 줄\n\n- 1번: 비밀번호 입력\n/);
     expect((await read())).toContain('이 장면 뒤의 액션 1개');
+  });
+
+  it.each([['역슬래시', '\\'.repeat(1000)], ['폭 없는 글자', '\u200b'.repeat(1000)]])('하지 않은 계획 줄이 많고 %s가 가득해도 보고서를 만든다', async (_name, filler) => {
+    const { run } = setup();
+    run.approve(run.submitPlan({ title: '연습', cases: [{ ...plan.cases[1]!, steps: Array.from({ length: 200 }, (_, i) => `${i}${filler}`) }] }).revision);
+    await run.act({ caseId: '2', step: 0, say: '보기', kind: 'click', ref: 'e1' });
+    await run.endCase('2');
+    run.stop();
+    expect((await run.report()).report).toBe(join(runDir('r1'), 'report.md'));
+    const markdown = await read();
+    expect(markdown.match(/^- \d+번: /gm)).toHaveLength(199);
+    expect(markdown.length).toBeGreaterThan(300_000);
+  });
+
+  it('보고서와 그림의 설명에 이 컴퓨터의 경로가 없다. 기록의 자리는 report의 답으로만 알린다', async () => {
+    const files = tempDir();
+    writeFileSync(join(files, 'a.txt'), '올릴 것');
+    const s = approved(0, { uploadDir: files, notionUrl: 'https://notes.example/p' });
+    const upload = { caseId: '1', step: 0, say: '올리기', kind: 'upload' as const, ref: 'e1', file: join(files, 'a.txt') };
+    await s.run.act(upload);
+    s.engine.performError = new Error(`ENOENT: ${join(files, 'a.txt')} ${homedir()}`);
+    await s.run.act(upload);
+    s.engine.performError = undefined;
+    s.engine.checkError = new Error(join(homedir(), 'x'));
+    await s.run.check('1', 0).catch(() => {});
+    await s.run.check('2', 0);
+    s.run.stop();
+    const { images, runDir: dir } = await s.run.report();
+    expect(dir).toBe(runDir('r1'));
+    expect(images).toHaveLength(2);
+    const markdown = await read();
+    for (const text of [markdown, ...images.map((i) => i.caption)]) {
+      for (const path of [dir, files, homedir(), tmpdir(), process.cwd(), process.execPath]) expect(text).not.toContain(path);
+    }
+    expect(markdown).toMatch(/\n주행 번호: r1\n$/);
+    expect(markdown.match(/!\[.*?\]\((.*?)\)/g)).toHaveLength(2);
+    for (const [, link] of markdown.matchAll(/!\[.*?\]\((.*?)\)/g)) expect(link).toMatch(/^[as]\d+\.png$/);
   });
 });

@@ -111,7 +111,7 @@ claude plugin install qav@qa-agent-visualizer
 
 | 명령 | 하는 일 |
 | --- | --- |
-| `qav start --name <이름> --hosts <a,b> --profile <이름>` | 주행을 엽니다. `--account`(여러 번), `--notion`, `--upload-dir`을 더할 수 있습니다 |
+| `qav start --name <이름> --hosts <a,b> --profile <이름>` | 주행을 엽니다. `--account`(여러 번), `--notion`, `--upload-dir`을 더할 수 있습니다. `--notion`의 주소는 보고서 정보에 실릴 뿐이고, 적는 것은 노션 연결이 있는 에이전트입니다 |
 | `qav plan submit <계획서.json>` | 계획서를 내고 승인을 청합니다 |
 | `qav plan wait` | 승인(`approved`)이나 되돌림(`returned`과 `memo`)을 기다립니다 |
 | `qav snapshot` | 지금 화면의 요소와 번호, 탭 목록을 읽습니다 |
@@ -160,7 +160,7 @@ claude plugin install qav@qa-agent-visualizer
 | `bad_request` | 요청의 내용이 틀림 |
 | `busy` | 앞의 명령이 끝나지 않았거나 사람 차례임 |
 | `stale` | 화면이 바뀌어 요소 번호가 낡음. snapshot을 다시 한다 |
-| `host` | 대상 주소 목록 밖으로 가려다 막힘 |
+| `host` | 대상 주소 목록 밖으로 가거나 목록 밖의 탭이나 틀을 쓰려다 막힘 |
 | `secret_site` | 비밀값을 넣어도 되는 사이트가 아님 |
 | `wrong_element` | 그 요소에는 할 수 없는 액션이라 하지 않음. 케이스의 실패로 남지 않는다 |
 | `bad_value` | 그 칸에 넣을 수 없는 값이라 하지 않음. 케이스의 실패로 남지 않는다 |
@@ -194,8 +194,7 @@ claude plugin install qav@qa-agent-visualizer
 
 ## 아직 없는 것
 
-- 실제 에이전트가 지침을 따라 도는 것의 확인
-- 노션에 보고서를 적는 일. 지금은 `--notion`의 주소를 보고서 정보에 실어 줄 뿐입니다
+- 실제 에이전트(Claude Code, Codex)가 지침을 따라 도는 것과 노션에 보고서를 적는 것의 확인. 지침과 포장은 있지만 아직 해 보지 않았습니다. 해 보는 순서는 [실제 에이전트로 확인하기](docs/verification/agent-pack.md)에 있습니다
 - Windows와 Linux에서의 확인
 
 ## 개발

@@ -1,5 +1,6 @@
 import { chromium } from 'playwright';
 import type { BrowserContext, Dialog, ElementHandle, Frame, Page } from 'playwright';
+import { hostAllowed } from '../core/hosts.js';
 import type { ActionRequest, ProgramCheck } from '../core/types.js';
 import type { BrowserEngine, CheckResult, LaunchOptions, PerformOptions, PerformResult, SnapElement, Snapshot } from './engine.js';
 import { bounded, engineError, EngineError, StaleRefError, StoppedError } from './errors.js';
@@ -50,6 +51,8 @@ function matchesPattern(url: string, pattern: string): boolean {
 export class PlaywrightEngine implements BrowserEngine {
   private context: BrowserContext | undefined;
   private guard: NavigationGuard | undefined;
+  /** 파일을 넘겨도 되는 틀의 주소인지. 누가 그렸는지 알 수 없는 빈 화면은 안 된다 */
+  private takesFiles: (url: string) => boolean = () => false;
   private closing = false;
   /** 지금까지 막은 이동의 수 */
   private blocks = 0;
@@ -98,6 +101,7 @@ export class PlaywrightEngine implements BrowserEngine {
       this.blocks++;
       o.onBlocked(url);
     };
+    this.takesFiles = (url) => hostAllowed(url.replace(/^blob:/, ''), o.hosts, o.denyPorts);
     this.guard = new NavigationGuard(context, { hosts: o.hosts, denyPorts: o.denyPorts, onBlocked, onTab: track });
     if (context.pages().length === 0) await context.newPage();
     context.pages().forEach(track);
@@ -156,9 +160,10 @@ export class PlaywrightEngine implements BrowserEngine {
   async perform(req: ActionRequest, o: PerformOptions): Promise<PerformResult> {
     this.accepting = req.onDialog === 'accept';
     const arrivals = this.guard!.arrivals;
+    const page = this.active();
     try {
       const result = await this.input(req, o);
-      if (!(await this.guard!.settle(o.signal))) throw new StoppedError('이동하던 도중에 취소됨');
+      if (!(await this.guard!.settle(o.signal, page))) throw new StoppedError('이동하던 도중에 취소됨');
       if (this.guard!.arrivals > arrivals && !(await this.loaded(o.signal))) throw new StoppedError('새 화면을 받던 도중에 취소됨');
       return result ?? {};
     } catch (e) {
@@ -190,6 +195,7 @@ export class PlaywrightEngine implements BrowserEngine {
     if (req.kind === 'tab') {
       const tab = this.context!.pages()[req.tabIndex!];
       if (!tab) throw new EngineError('no_tab');
+      if (!this.guard!.windowAllowed(tab.url())) throw new EngineError('outside');
       return whenAllowed(o, () => tab.url(), nothing, () => {
         this.seen = [...this.seen.filter((p) => p !== tab), tab];
         return tab.bringToFront();
@@ -197,7 +203,7 @@ export class PlaywrightEngine implements BrowserEngine {
     }
     if (!needsElement(req)) return whenAllowed(o, here, nothing, () => page.keyboard.press(req.key!));
     const { el, frame } = await this.locate(req.ref!);
-    const input = new Input(page, frame, el, o);
+    const input = new Input(page, frame, el, o, this.takesFiles);
     if (req.kind === 'click') return input.click();
     if (req.kind === 'fill') return input.fill(o.secret ?? req.text!);
     if (req.kind === 'select') return input.select(o.secret ?? req.text!);

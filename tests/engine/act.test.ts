@@ -1,7 +1,7 @@
 import type { Page } from 'playwright';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { EngineError, PausedError, StaleRefError, StoppedError } from '../../src/engine/engine.js';
-import { stopAt, useEngine } from './helpers.js';
+import { startOutside, stopAt, useEngine } from './helpers.js';
 
 const { s, perform, open, find } = useEngine();
 const active = (): Page => (s.engine as unknown as { active(): Page }).active();
@@ -84,6 +84,19 @@ describe('입력', () => {
     await perform({ kind: 'tab', tabIndex: 1 });
     await active().close();
     expect(s.engine.currentUrl()).toMatch(/settings\.html/);
+  });
+
+  it('목록 밖의 주소에 있는 탭으로는 옮겨 가지 않는다', async () => {
+    const outside = await startOutside();
+    const context = active().context();
+    const [stray] = await Promise.all([context.waitForEvent('page'), active().evaluate(() => void open('about:blank'))]);
+    // 막지 못한 길로 밖에 나가 있는 탭을 흉내 낸다
+    vi.spyOn(stray, 'url').mockReturnValue(`${outside.url}/x`);
+    await perform({ kind: 'tab', tabIndex: 0 });
+    await expect(perform({ kind: 'tab', tabIndex: 1 })).rejects.toEqual(kind('outside'));
+    expect(s.engine.currentUrl()).toMatch(/settings\.html/);
+    await stray.close();
+    outside.close();
   });
 
   it('select는 보이는 이름이나 값으로 고른다', async () => {
@@ -184,6 +197,30 @@ describe('올리기', () => {
     expect(seen.slice(0, 3)).toEqual([['누르기 전', 1], ['일시중지', 0], ['누르기 전', 1]]);
     expect(listening()).toBe(0);
     await expect.poll(text).toContain('첫 줄: 첫 줄 내용');
+  });
+
+  it('고르는 창을 기다리는 사이에 멈추면, 할 수 없는 액션이 아니라 멈춘 것으로 끝난다', async () => {
+    await edit('<button onclick="document.title = \'눌림\'">늦음</button>');
+    const abort = new AbortController();
+    const working = perform({ kind: 'upload', ref: (await find('button', '늦음')).ref, file: 'x' }, { file, signal: abort.signal });
+    await Promise.all([expect(working).rejects.toThrow(StoppedError), expect.poll(() => active().title(), { interval: 10 }).toBe('눌림').then(() => abort.abort())]);
+  });
+
+  it('목록 밖의 틀이 연 고르는 창에는 파일을 넘기지 않는다', async () => {
+    const outside = await startOutside();
+    await edit(`<button>파일</button><iframe src="${outside.url}/x"></iframe>`);
+    await expect.poll(text).toContain('바깥 화면');
+    await active().frames()[1]!.evaluate(() => {
+      document.body.innerHTML = '<input type="file">';
+      const input = document.querySelector('input')!;
+      input.onchange = () => void (document.title = input.files![0]!.name);
+      onmessage = () => input.click();
+    });
+    // 누르면 바깥 틀이 제 파일 칸을 연다
+    await active().evaluate(() => { document.querySelector('button')!.onclick = () => (document.querySelector('iframe')!.contentWindow!.focus(), frames[0]!.postMessage(0, '*')); });
+    await expect(perform({ kind: 'upload', ref: (await find('button', '파일')).ref, file: 'x' }, { file })).rejects.toEqual(kind('outside'));
+    expect(await active().frames()[1]!.title()).toBe('');
+    outside.close();
   });
 
   it('파일과 관계없는 버튼이면 정해진 오류로 답한다', async () => {

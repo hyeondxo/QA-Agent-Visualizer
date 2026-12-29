@@ -68,12 +68,12 @@
 | 4. Codex | `plugin/plugin.json`, `.agents/plugins/marketplace.json` | `tests/pack/manifests` |
 | 5. 설치와 허용 설정 | `docs/agents.md`, `README.md` | `tests/pack/skill` |
 
-### 묶음 다: 보고서와 실제 확인 (아직 하지 않음)
+### 묶음 다: 보고서와 실제 확인
 
-| 단계 | 할 것 |
-| --- | --- |
-| 6. 노션 보고서 | 에이전트가 자기 노션 연결로 보고서를 적는 지침. 프로그램은 노션의 열쇠를 갖지 않음. 받은 페이지는 고치지 않고 아래에 하위 페이지를 만들며, 판정과 수를 고치지 않고, 적을 수 없으면 파일의 자리를 알림 |
-| 7. 실제 에이전트로 확인 | 두 환경에서 사람이 패널 앞에 앉아 승인, 되돌리기, 일시중지, 사람 차례, 멈춤, 마무리를 누르며 확인하고 기록을 남김 |
+| 단계 | 만든 것 | 시험 |
+| --- | --- | --- |
+| 6. 노션 보고서 | `references/notion-report.md`, `SKILL.md`의 끝내기 절. 프로그램은 노션의 열쇠를 갖지 않음. 받은 페이지는 고치지 않고 아래에 하위 페이지를 만들며, 판정과 수를 고치지 않고, 적을 수 없으면 파일의 자리를 알림 | `tests/pack/skill` |
+| 7. 실제 에이전트로 확인 | `docs/verification/agent-pack.md`. 두 환경에서 사람이 패널 앞에 앉아 따라 하는 장면 열 개 | `tests/pack/verification`. **실제로 해 보는 것은 아직 하지 않음** |
 
 ## 확인한 사실과 출처
 
@@ -82,6 +82,7 @@
 - 액션의 최신 릴리스와 커밋: `actions/checkout` v7.0.1은 `3d3c42e5aac5ba805825da76410c181273ba90b1`, `actions/setup-node` v7.2.0은 `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`. GitHub API의 최신 릴리스와 `git ls-remote`로 조회했고, v7.2.0에 `cache` 입력이 있습니다.
 - 액션을 전체 길이 SHA로 고정하고, 믿을 수 없는 PR에 `pull_request_target`과 `workflow_run`을 쓰지 말 것: <https://docs.github.com/en/actions/reference/security/secure-use>
 - 브라우저 캐시를 권하지 않음, Linux는 `--with-deps`: <https://playwright.dev/docs/ci>
+- ubuntu 23.10부터 AppArmor가 권한 없는 사용자 이름공간을 막아 Chromium의 샌드박스가 뜨지 못하고, `kernel.apparmor_restrict_unprivileged_userns`를 0으로 두면 풀림: <https://chromium.googlesource.com/chromium/src/+/main/docs/security/apparmor-userns-restrictions.md>. Playwright의 문서에서는 이 안내를 찾지 못했습니다.
 - Node 20의 지원은 2026-04-30에 끝났습니다: <https://github.com/nodejs/Release/blob/main/schedule.json>. 그래서 `engines`를 22 이상으로 올렸습니다.
 - npm 12는 Git에서 설치하는 것과 설치 스크립트를 기본으로 막습니다: <https://docs.npmjs.com/cli/v12/commands/npm-install/>
 - 스킬의 이름은 64자, 설명은 1,024자까지이고 `allowed-tools`는 규격에 있는 실험적인 속성입니다: <https://agentskills.io/specification>
@@ -95,7 +96,7 @@
 ## 처음 계획에서 달라진 것
 
 - **Codex의 선언**: `.codex-plugin/plugin.json` 대신 뿌리의 `plugin.json`을 둡니다. 지금 문서가 새 포장에 권하는 모양입니다.
-- **지침의 시험**: 낱말을 표와 견주는 대신, 지침의 명령을 실제 `qav`의 인자 해석기와 데몬의 액션 검사에 넣습니다. 꼭 있어야 하는 옵션이 빠진 것까지 잡습니다. 답의 속성과 값은 `src/cli/replies.ts`의 목록과 견줍니다. 이 목록이 실제 답의 형과 다르면 빌드가 실패합니다. 뜻이 뒤집힌 문장은 프로그램이 알 수 없으므로, 규칙의 글은 사본(`tests/pack/rules.md`)과 글자까지 견줍니다.
+- **지침의 시험**: 낱말을 표와 견주는 대신, 지침의 명령을 실제 `qav`의 인자 해석기와 데몬의 액션 검사에 넣습니다. 꼭 있어야 하는 옵션이 빠진 것까지 잡습니다. 답의 속성과 값은 `src/cli/replies.ts`의 목록과 견줍니다. 이 목록이 실제 답의 형과 다르면 빌드가 실패합니다. 뜻이 뒤집힌 문장은 프로그램이 알 수 없으므로, 에이전트가 읽는 글 전체와 확인서를 사본(`tests/pack/fixed/`)과 글자까지 견줍니다.
 - **본보기로 도는 시험**: 지침에 적힌 명령 줄을 그대로 꺼내 값만 채워, 연습용 사이트를 끝까지 돕니다.
 - **지시처럼 보이는 글이 든 화면**: 묶음 다에서 더하려던 것을 앞당겨, 본보기 계획서의 케이스로 넣었습니다.
 - **npm 12**: 처음 계획에 없던 것입니다. Git 주소에서 바로 설치하는 길을 기본에서 내렸습니다.

@@ -63,6 +63,17 @@ it.each([
   ['["https://a.test/1","https://u:TOK@b.test/2"]', '["https://a.test/1","https://b.test/2"]'],
   ['<a href="https://a.test">me@b.test</a>', '<a href="https://‹가림›@b.test</a>'],
   ['https://u"x:TOK@b.test/', 'https://‹가림›@b.test/'],
+  ['www。e.test/?token=TOK', 'www。e.test/?token=‹가림›'],
+  ['www．e.test/?token=TOK', 'www．e.test/?token=‹가림›'],
+  ['https：//u:p@e.test/?token=TOK', 'https://e.test/?token=‹가림›'],
+  ['https:／／e.test/?token=TOK', 'https://e.test/?token=‹가림›'],
+  ['가 //u:p@e.test/?token=TOK 끝', '가 //e.test/?token=‹가림› 끝'],
+  ['mailto:a@b.test?token=TOK', 'mailto:…'],
+  ['xmpp:a@b.test?password=TOK', 'xmpp:…'],
+  ['mailto:a@b.test 로', 'mailto:a@b.test 로'],
+  ['a // b.c 와 a//b, //주석', 'a // b.c 와 a//b, //주석'],
+  ['https://e.test/?to\u200bken=TOK', 'https://e.test/?to\u200bken=‹가림›'],
+  ['https://e.test/?to%E2%80%8Bken=TOK', 'https://e.test/?to%E2%80%8Bken=‹가림›'],
 ])('글 안의 %s → %s', (text, want) => expect(cleanUrlsIn(text)).toBe(want));
 
 it('긴 글도 빨리 정리한다', () => {
