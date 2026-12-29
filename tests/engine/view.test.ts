@@ -15,9 +15,12 @@ describe('표시와 스크린샷', () => {
 
   it('point 뒤에 커서와 말풍선이 있고, 말풍선의 글은 글로만 들어간다', async () => {
     await s.engine.point((await find('button', '결제')).ref, '<b>x</b>', 30, signal);
-    const seen = await active().evaluate(() => {
+    const seen = await active().evaluate(async () => {
       const root = document.querySelector('qav-overlay')!.shadowRoot!;
-      const cursor = root.getElementById('cursor')!.getBoundingClientRect();
+      const mark = root.getElementById('cursor')!;
+      // 바쁜 컴퓨터에서는 움직임이 늦게 시작한다. 도착한 자리를 재려면 끝나기를 기다려야 한다
+      await Promise.all(mark.getAnimations().map((a) => a.finished));
+      const cursor = mark.getBoundingClientRect();
       const pay = document.getElementById('pay')!.getBoundingClientRect();
       return { bubble: root.getElementById('bubble')!.textContent, tags: root.querySelectorAll('b').length, dx: Math.abs(cursor.x - (pay.x + pay.width / 2)) };
     });
