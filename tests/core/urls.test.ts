@@ -78,6 +78,10 @@ it.each([
   ['https://a.b/?token="https：//b.c/SECRET', 'https://a.b/?token=‹가림›'],
   ['https:／／a.b,https://user:pw@host/x', 'https://a.b,https://host/x'],
   ['["//a.b/1#x","//u:p@c.d/2"]', '["//a.b/1","//c.d/2"]'],
+  ['서버1://user:pw@host.com/x', '서버1://host.com/x'],
+  ['링크 2://host.com/?token=SECRET', '링크 2://host.com/?token=‹가림›'],
+  ['10://u:pw@h.com', '10://h.com'],
+  ['3:////u:pw@h.com', '3:////h.com'],
   ['https://e.test/?to\u200bken=TOK', 'https://e.test/?to\u200bken=‹가림›'],
   ['https://e.test/?to%E2%80%8Bken=TOK', 'https://e.test/?to%E2%80%8Bken=‹가림›'],
 ])('글 안의 %s → %s', (text, want) => expect(cleanUrlsIn(text)).toBe(want));
