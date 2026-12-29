@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -47,6 +47,18 @@ describe('패널 창', () => {
     expect(left()).toHaveLength(1);
     await s.close();
     expect(left()).toEqual([]);
+  });
+
+  it('닫히던 브라우저가 지운 프로필을 다시 만들어도 남지 않는다', async () => {
+    const s = await daemon({ panel: true });
+    await s.agent('panel', {});
+    const profile = join(homeDir(), readdirSync(homeDir()).find((n) => n.startsWith('qav-panel-'))!);
+    const again = (async () => {
+      while (existsSync(profile)) await sleep(1);
+      mkdirSync(join(profile, 'Default'), { recursive: true });
+    })();
+    await Promise.all([s.close(), again]);
+    expect(existsSync(profile)).toBe(false);
   });
 
   it('임시 프로필을 지우지 못해도 창을 닫을 수 있고, 다음에 데몬이 뜰 때 다시 지운다', async () => {
