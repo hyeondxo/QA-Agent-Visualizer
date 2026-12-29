@@ -7,6 +7,7 @@ import { cleanUrlsIn } from '../core/urls.js';
 import { actionTags, caseTags, clock, duringTurn, engineText, failureText, JUDGE, noShotText, OMITTED, passNotes, RESULT, retriedTag, sinceScene, STOPPED, tally, undoneSteps, verdictTag, verifyText, when } from '../ui/labels.js';
 import { flat } from '../ui/text.js';
 import { plain, short } from './markdown.js';
+import { withoutHome } from './paths.js';
 
 export interface Report {
   markdown: string;
@@ -28,7 +29,7 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
   redactor.sync();
   const breathe = breather();
   // 계획서와 주행 이름은 승인한 그대로 기록하므로, 거기에 든 주소도 여기서 정리한다
-  const safe = (s: string): string => redactor.again(cleanUrlsIn(redactor.again(s)));
+  const safe = (s: string): string => withoutHome(redactor.again(cleanUrlsIn(redactor.again(s))));
   const text = (s: string): string => plain(short(safe(s)));
   const images: Report['images'] = [];
   const picture = (s: Shot, caption: string): string => {

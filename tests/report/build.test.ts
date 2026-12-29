@@ -280,6 +280,23 @@ describe('보고서에 빠지는 것이 없다', () => {
     expect(markdown.length).toBeGreaterThan(300_000);
   });
 
+  it('계획서와 판정에 적힌 사용자 폴더는 보고서와 그림의 설명에서 ~로 바뀐다', async () => {
+    const { run } = setup();
+    const [users, linux] = ['Users', 'home'].map((d) => ['', d, 'someone'].join('/'));
+    const human = { text: `${users}/shots/a.png와 같음`, verify: 'human' as const };
+    run.approve(run.submitPlan({ title: '연습', cases: [{ ...plan.cases[0]!, source: `${users}/qa/cases.md`, title: `${linux}/b 확인`, expectations: [plan.cases[0]!.expectations[1]!, human] }] }).revision);
+    await run.check('1', 0, { verdict: 'fail', reason: `${users}/out.txt와 ${homedir()}/x에서 확인` });
+    await run.check('1', 1);
+    run.stop();
+    const { images } = await run.report();
+    const markdown = await read();
+    for (const text of [markdown, ...images.map((i) => i.caption)]) expect(text).not.toMatch(/someone|Users|home/);
+    expect(markdown).not.toContain(homedir());
+    expect(markdown).toContain('출처: \\~/qa/cases.md');
+    expect(markdown).toContain('이유: \\~/out.txt와 \\~/x에서 확인');
+    expect(images.at(-1)!.caption).toBe('[1] ~/b 확인 - 사람 판단: ~/shots/a.png와 같음');
+  });
+
   it('보고서와 그림의 설명에 이 컴퓨터의 경로가 없다. 기록의 자리는 report의 답으로만 알린다', async () => {
     const files = tempDir();
     writeFileSync(join(files, 'a.txt'), '올릴 것');

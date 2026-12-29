@@ -5,7 +5,7 @@ import type { ActionRequest, ProgramCheck } from '../core/types.js';
 import type { BrowserEngine, CheckResult, LaunchOptions, PerformOptions, PerformResult, SnapElement, Snapshot } from './engine.js';
 import { bounded, engineError, EngineError, StaleRefError, StoppedError } from './errors.js';
 import { NavigationGuard } from './guard.js';
-import { Input, needsElement, whenAllowed } from './input.js';
+import { frameAllowed, Input, needsElement, whenAllowed } from './input.js';
 import { drawOverlay, showOverlay } from './overlay.js';
 import { inPage, PAGE_ATTRS, PASSWORD_ATTR, REF_ATTR, SECRET_ATTR } from './page-script.js';
 import type { PageRequest, PageResults } from './page-script.js';
@@ -51,8 +51,8 @@ function matchesPattern(url: string, pattern: string): boolean {
 export class PlaywrightEngine implements BrowserEngine {
   private context: BrowserContext | undefined;
   private guard: NavigationGuard | undefined;
-  /** 파일을 넘겨도 되는 틀의 주소인지. 누가 그렸는지 알 수 없는 빈 화면은 안 된다 */
-  private takesFiles: (url: string) => boolean = () => false;
+  /** 파일을 넘겨도 되는 틀인지 */
+  private takesFiles: (frame: Frame) => Promise<boolean> = async () => false;
   private closing = false;
   /** 지금까지 막은 이동의 수 */
   private blocks = 0;
@@ -101,7 +101,7 @@ export class PlaywrightEngine implements BrowserEngine {
       this.blocks++;
       o.onBlocked(url);
     };
-    this.takesFiles = (url) => hostAllowed(url.replace(/^blob:/, ''), o.hosts, o.denyPorts);
+    this.takesFiles = (frame) => frameAllowed(frame, (url) => hostAllowed(url, o.hosts, o.denyPorts));
     this.guard = new NavigationGuard(context, { hosts: o.hosts, denyPorts: o.denyPorts, onBlocked, onTab: track });
     if (context.pages().length === 0) await context.newPage();
     context.pages().forEach(track);

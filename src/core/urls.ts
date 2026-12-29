@@ -72,16 +72,23 @@ export function cleanUrl(url: string): string {
 }
 
 /** 주소의 시작. 낱말의 경계를 보지 않는다. _www.나 1www.도 다른 도구에서는 주소로 읽힌다 */
-const START = String.raw`(?:[a-z][a-z0-9+.-]{0,30}[:：][\\/／]{2}|(?:https?|wss?)[:：][\\/／]|www[.。．｡]|//(?=[^\s/?#"<>]{1,250}\.[a-z0-9])|(?:mailto|xmpp):(?=[^\s?]{1,250}\?))`;
+const START = String.raw`(?:[a-z][a-z0-9+.-]{0,30}:[\\/]{2}|(?:https?|wss?):[\\/]|www\.)`;
+/** 이름 없는 //와, 쿼리가 붙은 mailto와 xmpp. https:의 뒤에 있는 //는 새 시작이 아니다 */
+const NAMELESS = String.raw`(?:(?<![a-z0-9+.-][:：][\\/／]{0,3})//(?=[^\s/?#"<>]{1,250}\.[a-z0-9])|(?:mailto|xmpp):(?=[^\s?]{1,250}\?))`;
+/** 전각 글자가 섞인 시작 */
+const WIDE = String.raw`(?:[a-z][a-z0-9+.-]{0,30}(?:：[\\/／]{2}|:／[\\/／]|:[\\/]／)|(?:https?|wss?)(?:：[\\/／]|:／)|www[。．｡])`;
 /** 따옴표나 <>가 끼어도 빈칸까지는 주소로 본다. 그 바로 뒤에서 다른 주소가 시작하면 거기서 나눈다 */
-const URLS = new RegExp(String.raw`${START}(?:(?!["<>]${START})\S)+`, 'gi');
+const urlsFrom = (start: string, next: string): RegExp => new RegExp(String.raw`${start}(?:(?!["<>]${next})\S)+`, 'gi');
+const ANY = `(?:${START}|${NAMELESS}|${WIDE})`;
+/** 보통 주소를 먼저 본다. 한꺼번에 보면 //가 뒤의 https 주소를 삼키거나, 가릴 값 안의 "//에서 주소를 나눠 그 뒤의 값이 남는다 */
+const PASSES = [urlsFrom(START, START), urlsFrom(`(?:${NAMELESS}|${WIDE})`, ANY)];
 /** 주소를 감싼 것. 작은따옴표는 주소에도 쓰이므로 맨 끝의 하나만 본다 */
 const CLOSING = /(?:'|["<>]["'<>)\]},.;:]{0,10})$/;
 
 /** 글에 섞인 주소를 모두 정리한다 */
 export function cleanUrlsIn(text: string): string {
-  return text.replace(URLS, (url) => {
+  return PASSES.reduce((out, urls) => out.replace(urls, (url) => {
     const closing = CLOSING.exec(url)?.[0] ?? '';
     return cleanUrl(url.slice(0, url.length - closing.length)) + closing;
-  });
+  }), text);
 }

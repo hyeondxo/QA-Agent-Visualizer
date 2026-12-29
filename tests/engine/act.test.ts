@@ -223,6 +223,67 @@ describe('올리기', () => {
     outside.close();
   });
 
+  describe('주소가 없는 틀', () => {
+    const FIELD = '<input type="file" aria-label="안쪽 칸">';
+    const inner = (html: string) => `const f = document.createElement('iframe'); document.body.append(f); f.contentDocument.body.innerHTML = ${JSON.stringify(html)}`;
+    const holding = (): Promise<string[]> => Promise.all(active().frames().slice(1).map((f) => f.evaluate(() => [...document.querySelectorAll('input')].map((i) => i.files?.[0]?.name ?? '빈 칸').join())));
+    const upload = async (role: string, name: string) => perform({ kind: 'upload', ref: (await find(role, name)).ref, file: 'x' }, { file });
+    const outsideFrames = async (count: number): Promise<() => void> => {
+      const outside = await startOutside();
+      await edit(`<button>파일</button>${`<iframe src="${outside.url}/x"></iframe>`.repeat(count)}`);
+      await expect.poll(async () => (await text()).split('바깥 화면').length - 1).toBe(count);
+      return outside.close;
+    };
+
+    it.each(['about:blank', 'about:srcdoc'])('목록 밖의 틀이 그 안에 만든 %s의 칸에는 올리지 않는다', async (kindOf) => {
+      const close = await outsideFrames(1);
+      await active().frames()[1]!.evaluate(kindOf === 'about:blank' ? inner(FIELD) : `document.body.innerHTML = ${JSON.stringify(`<iframe srcdoc='${FIELD}'></iframe>`)}`);
+      await expect.poll(async () => (await s.engine.snapshot()).elements.some((e) => e.name === '안쪽 칸')).toBe(true);
+      expect(active().frames()[2]!.url()).toBe(kindOf);
+      await expect(upload('file', '안쪽 칸')).rejects.toEqual(kind('outside'));
+      expect(await holding()).toEqual(['', '빈 칸']);
+      close();
+    });
+
+    it('목록 밖의 틀 안의 빈 틀이 연 고르는 창에도 넘기지 않는다', async () => {
+      const close = await outsideFrames(1);
+      await active().frames()[1]!.evaluate(`${inner(FIELD)}; onmessage = () => { f.contentWindow.focus(); f.contentDocument.querySelector('input').click(); }`);
+      await active().evaluate(() => { document.querySelector('button')!.onclick = () => (document.querySelector('iframe')!.contentWindow!.focus(), frames[0]!.postMessage(0, '*')); });
+      await expect(upload('button', '파일')).rejects.toEqual(kind('outside'));
+      expect(await holding()).toEqual(['', '빈 칸']);
+      close();
+    });
+
+    // 부모는 허용된 화면이지만 안은 목록 밖의 사이트가 그린다
+    it('목록 밖의 틀이 스스로 빈 화면으로 옮겨 가도 올리지 않는다', async () => {
+      const close = await outsideFrames(2);
+      await active().frames()[1]!.evaluate(() => void setTimeout(() => (location.href = 'about:blank')));
+      await expect.poll(() => active().frames()[1]!.url()).toBe('about:blank');
+      await active().frames()[2]!.evaluate((html) => { (parent.frames[0] as Window).document.body.innerHTML = html; }, FIELD);
+      await expect(upload('file', '안쪽 칸')).rejects.toEqual(kind('outside'));
+      expect(await holding()).toEqual(['빈 칸', '']);
+      close();
+    });
+
+    it.each([
+      ['about:blank', inner(FIELD)],
+      ['빈 틀 안의 빈 틀', `${inner('<iframe></iframe>')}; f.contentDocument.querySelector('iframe').contentDocument.body.innerHTML = ${JSON.stringify(FIELD)}`],
+      ['about:srcdoc', `document.body.innerHTML = ${JSON.stringify(`<iframe srcdoc='${FIELD}'></iframe>`)}`],
+    ])('허용된 사이트가 스스로 만든 틀의 칸에는 올린다: %s', async (_name, script) => {
+      await edit('');
+      await active().evaluate(script);
+      await expect.poll(async () => (await s.engine.snapshot()).elements.some((e) => e.name === '안쪽 칸')).toBe(true);
+      await upload('file', '안쪽 칸');
+      expect((await holding()).at(-1)).toBe('메모.txt');
+    });
+
+    it('창 전체가 빈 화면이면 누가 그렸는지 알 수 없어 올리지 않는다', async () => {
+      await active().goto('about:blank');
+      await edit(FIELD);
+      await expect(upload('file', '안쪽 칸')).rejects.toEqual(kind('outside'));
+    });
+  });
+
   it('파일과 관계없는 버튼이면 정해진 오류로 답한다', async () => {
     await edit('<button>아님</button>');
     await expect(perform({ kind: 'upload', ref: (await find('button', '아님')).ref, file: 'x' }, { file })).rejects.toEqual(kind('wrong_element'));

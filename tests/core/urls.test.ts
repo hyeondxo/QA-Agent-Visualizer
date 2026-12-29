@@ -72,6 +72,12 @@ it.each([
   ['xmpp:a@b.test?password=TOK', 'xmpp:…'],
   ['mailto:a@b.test 로', 'mailto:a@b.test 로'],
   ['a // b.c 와 a//b, //주석', 'a // b.c 와 a//b, //주석'],
+  ['//cdn.example.com,https://user:pw@host/x', '//cdn.example.com,https://host/x'],
+  ['https://a.b/?token="//b.c/SECRET', 'https://a.b/?token=‹가림›'],
+  ['https://a.b/?token="mailto:x@b.c?SECRET', 'https://a.b/?token=‹가림›'],
+  ['https://a.b/?token="https：//b.c/SECRET', 'https://a.b/?token=‹가림›'],
+  ['https:／／a.b,https://user:pw@host/x', 'https://a.b,https://host/x'],
+  ['["//a.b/1#x","//u:p@c.d/2"]', '["//a.b/1","//c.d/2"]'],
   ['https://e.test/?to\u200bken=TOK', 'https://e.test/?to\u200bken=‹가림›'],
   ['https://e.test/?to%E2%80%8Bken=TOK', 'https://e.test/?to%E2%80%8Bken=‹가림›'],
 ])('글 안의 %s → %s', (text, want) => expect(cleanUrlsIn(text)).toBe(want));

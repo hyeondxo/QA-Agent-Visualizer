@@ -25,6 +25,26 @@ export function frameAddress(frame: Frame): string {
   return (at ?? frame).url();
 }
 
+/**
+ * 틀의 화면을 허용된 사이트가 그렸는지. 주소가 없는 틀(about:blank, blob:null, data: 등)은 그 주소만으로는 알 수 없어 품은 화면들을 본다.
+ * 품은 화면이 모두 허용돼도, 목록 밖의 사이트가 제 틀을 빈 화면으로 옮긴 것일 수 있다. 그런 틀은 품은 화면이 들여다보지 못한다.
+ */
+export async function frameAllowed(frame: Frame, allowed: (url: string) => boolean): Promise<boolean> {
+  const web = (f: Frame): string | undefined => /^(?:blob:)?(https?:.*)$/is.exec(f.url())?.[1];
+  const own = web(frame);
+  if (own !== undefined) return allowed(own);
+  const parent = frame.parentFrame();
+  if (!parent) return false;
+  for (let at: Frame | null = parent; at; at = at.parentFrame()) {
+    const url = web(at);
+    if (url === undefined ? !at.parentFrame() : !allowed(url)) return false;
+  }
+  if (!(await frameAllowed(parent, allowed))) return false;
+  // srcdoc은 품은 화면만 쓸 수 있다
+  if (/^about:srcdoc(?:#|$)/.test(frame.url())) return true;
+  return (await frame.frameElement()).evaluate((el) => (el as HTMLIFrameElement).contentDocument !== null);
+}
+
 /** 준비한 뒤 관문을 지나 그 자리에서 입력한다. 일시중지면 재개를 기다렸다가 준비부터 다시 한다 */
 export async function whenAllowed<P, T>(o: PerformOptions, address: () => string, prepare: () => Promise<P>, input: (prepared: P) => Promise<T>): Promise<T> {
   for (;;) {
@@ -47,8 +67,8 @@ export class Input {
     private readonly frame: Frame,
     private readonly el: Handle,
     private readonly o: PerformOptions,
-    /** 파일을 넘겨도 되는 틀의 주소인지 */
-    private readonly takesFiles: (url: string) => boolean,
+    /** 파일을 넘겨도 되는 틀인지 */
+    private readonly takesFiles: (frame: Frame) => Promise<boolean>,
   ) {}
 
   /** 할 수 없는 요소면 준비를 기다리지 않고 바로 알린다. 기다린 뒤에 보면 조작 실수가 사이트의 실패로 남는다 */
@@ -168,7 +188,7 @@ export class Input {
     if (direct && (await direct.evaluate((el) => el instanceof HTMLInputElement && el.type === 'file'))) {
       return this.pass(
         async () => {
-          this.assertTakesFiles(this.frame);
+          await this.assertTakesFiles(this.frame);
           await this.ready(() => direct.waitForElementState('enabled', this.limits()), 'not_ready');
         },
         () => direct.setInputFiles(payload, { timeout: READY_MS }),
@@ -178,7 +198,7 @@ export class Input {
     if (!chooser) throw new EngineError('wrong_element');
     // 누른 버튼이 다른 틀의 파일 칸을 열었을 수 있다. 그 칸이 든 틀에 넘어간다
     const owner = await chooser.element().ownerFrame();
-    await this.pass(async () => this.assertTakesFiles(owner), () => chooser.setFiles(payload, { timeout: READY_MS }));
+    await this.pass(() => this.assertTakesFiles(owner), () => chooser.setFiles(payload, { timeout: READY_MS }));
   }
 
   /**
@@ -238,8 +258,8 @@ export class Input {
     this.assertGoing();
   }
 
-  private assertTakesFiles(frame: Frame | null): void {
-    if (!frame || !this.takesFiles(frameAddress(frame))) throw new EngineError('outside');
+  private async assertTakesFiles(frame: Frame | null): Promise<void> {
+    if (!frame || !(await this.takesFiles(frame))) throw new EngineError('outside');
   }
 
   private limits(): { timeout: number; signal: AbortSignal } {
