@@ -1,6 +1,7 @@
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import type { BrowserContext, Page } from 'playwright';
 import { homeDir } from '../core/paths.js';
@@ -14,10 +15,23 @@ export async function clearPanelProfiles(): Promise<void> {
   await Promise.all(readdirSync(homeDir()).filter((name) => name.startsWith(PROFILE_PREFIX)).map((name) => remove(join(homeDir(), name))));
 }
 
-/** 닫히는 브라우저가 아직 파일을 쓰고 있을 수 있다. 끝내 지우지 못해도 던지지 않고 종류만 로그에 남긴다. 다음에 데몬이 뜰 때 다시 지운다 */
-const remove = (dir: string): Promise<void> =>
-  rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
-    .catch((e: NodeJS.ErrnoException) => console.error(`패널의 임시 프로필을 지우지 못함: ${e.code ?? e.name}`));
+/**
+ * 닫히는 브라우저가 아직 파일을 쓰고 있을 수 있다. 다 지운 뒤에 폴더째 다시 만들기도 하므로 잠깐 뒤에 한 번 더 본다.
+ * 끝내 지우지 못해도 던지지 않고 종류만 로그에 남긴다. 다음에 데몬이 뜰 때 다시 지운다
+ */
+async function remove(dir: string): Promise<void> {
+  try {
+    for (let i = 0; i < 5; i++) {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await sleep(100);
+      if (!existsSync(dir)) return;
+    }
+    console.error('패널의 임시 프로필을 지우지 못함: 다시 생김');
+  } catch (e) {
+    const { code, name } = e as NodeJS.ErrnoException;
+    console.error(`패널의 임시 프로필을 지우지 못함: ${code ?? name}`);
+  }
+}
 
 /**
  * 사람이 보는 패널 창. 대상 브라우저와 프로필이 다른 따로 된 브라우저다.
