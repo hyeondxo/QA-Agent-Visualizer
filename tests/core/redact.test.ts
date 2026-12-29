@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { EscapedText } from '../../src/core/escapes.js';
 import { Redactor, SecretUnavailableError } from '../../src/core/redact.js';
 import { MemorySecretStore } from '../../src/core/secrets.js';
 import { cpuTimer } from './cpu.js';
@@ -120,6 +121,7 @@ describe('걸리는 시간', () => {
     ['나눠 쓴 숫자', { card: '11111111111111112' }, '1    '.repeat(20_000)],
   ])('%s', (_name, secrets, text) => {
     const r = redactorWith(secrets);
+    r.text(text); // 처음 한 번은 엔진이 코드를 준비하는 시간이 섞인다
     const spent = cpuTimer();
     r.text(text);
     expect(spent()).toBeLessThan(200);
@@ -184,6 +186,27 @@ describe('섞어 이스케이프한 값', () => {
     expect(redactorWith({ pw: 'hunt"er2pw' }).text('https://a.example/?d=%7B%22p%22%3A%22hunt%5C%22er2pw%22%7D')).toBe(
       'https://a.example/?d=%7B%22p%22%3A%22‹pw›%22%7D',
     );
+  });
+});
+
+describe('길게 이어진 역슬래시', () => {
+  it('앞자리에 이어 읽어도, 끝자리마다 가장 앞선 시작은 그대로다', () => {
+    const source = new EscapedText(`${'\\'.repeat(40)}n ${'\\'.repeat(3)}x`);
+    const firsts = (follows: boolean): Record<string, number> => {
+      const seen: Record<string, number> = {};
+      for (let p = 0; p < source.text.length; p++) source.read(p, (c, end) => void (seen[`${c}${end}`] ??= p), follows && p > 0);
+      return seen;
+    };
+    expect(firsts(true)).toEqual(firsts(false));
+  });
+
+  it.each([1, 2, 3, 15, 16, 17, 31, 32, 33, 48, 140])('역슬래시 %i개가 끼어 있어도 가린다', (n) => {
+    const run = '\\'.repeat(n);
+    for (const k of [1, 2, 3]) {
+      const own = '\\'.repeat(k);
+      expect(redactorWith({ pw: `abc${own}def` }).text(`[abc${run}def]`)).toBe(n >= k ? '[‹pw›]' : `[abc${run}def]`);
+      expect(redactorWith({ pw: `${own}abcdef` }).text(`x${run}abcdef`)).toBe(n >= k ? 'x‹pw›' : `x${run}abcdef`);
+    }
   });
 });
 
