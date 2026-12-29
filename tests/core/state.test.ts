@@ -53,7 +53,7 @@ describe('주행의 단계', () => {
   it('제출한 계획은 승인할 때까지 케이스 목록에 들어가지 않고 따로 보인다', () => {
     const view = reduce(ev(started, submit(plan)));
     expect(view.cases).toEqual([]);
-    expect(view.pendingPlan).toEqual({ ...plan, revision: 1, affectedFailures: [], affectedInterrupted: [] });
+    expect(view.pendingPlan).toEqual({ ...plan, revision: 1, affectedFailures: [], affectedInterrupted: [], changes: [] });
     expect(reduce(ev(...running(plan))).pendingPlan).toBeUndefined();
   });
 
@@ -287,4 +287,43 @@ describe('끝난 뒤의 상태', () => {
 it('기록을 글로 바꿨다 다시 읽어도 같은 상태가 나온다', () => {
   const all = ev(...running(planOf(kase('1', program, human))), requested('a1'), done('a1'), check('1', 0, 'fail'), ended());
   expect(reduce(JSON.parse(JSON.stringify(all)))).toEqual(reduce(all));
+});
+
+describe('화면이 구분해 보일 것', () => {
+  it('막힌 이동, 대화 상자, 사람 차례, 도구 오류는 그때의 액션에 이어지고, 액션이 없었으면 이어지지 않는다', () => {
+    const plan = planOf(kase('1', program));
+    const happened: RunEventBody[] = [
+      { type: 'navigation_blocked', url: 'http://b.test/' },
+      { type: 'dialog_handled', dialog: { type: 'alert', message: 'm', handled: 'dismissed' } },
+      { type: 'engine_failed', during: 'check', error: '오류' },
+      { type: 'human_requested', ask: '도움' },
+    ];
+    const ids = (v: ReturnType<typeof reduce>) => [v.blockedNavigations, v.dialogs, v.engineFailures, v.humanTurns].map((l) => l[0]!.actionId);
+    expect(ids(reduce(ev(...running(plan), ...happened)))).toEqual([undefined, undefined, undefined, undefined]);
+    expect(ids(reduce(ev(...running(plan), requested('a1'), done('a1'), requested('a2'), ...happened)))).toEqual(['a2', 'a2', 'a2', 'a2']);
+  });
+
+  it('시간 초과와 다 읽지 못한 화면은 그 액션에 표시된다', () => {
+    const c = caseAfter(planOf(kase('1', program)), { type: 'screen_truncated' }, requested('a1'), { type: 'action_done', actionId: 'a1', ok: false, timedOut: true, url: '' }, { type: 'screen_truncated' });
+    expect(c.actions).toMatchObject([{ status: 'failed', timedOut: true, truncated: true }]);
+  });
+
+  it('승인을 기다리는 계획에는 더해지고, 빠지고, 바뀌고, 제목이나 출처만 바뀐 케이스가 실린다', () => {
+    const before = planOf(kase('1', program), kase('2', program), kase('3', program), kase('4', program));
+    const next = planOf({ ...kase('1', program), title: '새 제목' }, { ...kase('2', program), source: '출처' }, kase('3', agent), kase('5', program));
+    expect(reduce(ev(...running(before), submit(next, 2))).pendingPlan!.changes).toEqual([
+      { caseId: '1', title: '새 제목', previousTitle: '케이스 1', effect: 'renamed' }, { caseId: '2', title: '케이스 2', effect: 'renamed' },
+      { caseId: '3', title: '케이스 3', effect: 'recheck' }, { caseId: '5', title: '케이스 5', effect: 'added' }, { caseId: '4', title: '케이스 4', effect: 'removed' },
+    ]);
+    expect(reduce(ev(...running(before), submit(before, 2))).pendingPlan!.changes).toEqual([]);
+  });
+
+  it('빠진 케이스의 액션은 따로 남고, 케이스가 돌아오면 앞선 계획의 액션으로 이어진다', () => {
+    const both = planOf(kase('1', program), kase('2', program));
+    const bodies = [...running(both), requested('a1', '2'), done('a1'), submit(planOf(kase('1', program)), 2), approve(2)];
+    expect(reduce(ev(...bodies)).removedCases).toMatchObject([{ id: '2', title: '케이스 2', actions: [{ actionId: 'a1' }] }]);
+    const back = reduce(ev(...bodies, submit(both, 3), approve(3)));
+    expect(back.removedCases).toEqual([]);
+    expect(back.cases[1]).toMatchObject({ id: '2', result: 'waiting', sinceRevision: 3, actions: [{ actionId: 'a1', revision: 1 }] });
+  });
 });

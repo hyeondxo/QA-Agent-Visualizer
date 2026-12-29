@@ -26,6 +26,10 @@ export interface DaemonOptions {
   /** 패널을 띄울 브라우저의 종류(시험용) */
   panelChannel?: string;
   holdMs?: number;
+  /** 화면에 살아 있다는 신호를 보내는 간격(시험용) */
+  beatMs?: number;
+  /** 빌드한 화면 파일이 든 폴더(시험용) */
+  staticDir?: string;
 }
 
 export type Daemon = Server & { panel: PanelWindow | undefined };
@@ -49,8 +53,9 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<Daemon> {
   try {
     clearPanelProfiles();
     const server = await startServer({
-      staticDir: fileURLToPath(new URL('../ui/', import.meta.url)),
+      staticDir: o.staticDir ?? fileURLToPath(new URL('../ui/', import.meta.url)),
       ...(o.holdMs === undefined ? {} : { holdMs: o.holdMs }),
+      ...(o.beatMs === undefined ? {} : { beatMs: o.beatMs }),
       hostFor: ({ port, uiToken }) => {
         if (o.panel !== false) panel = new PanelWindow({ port, uiToken, headless: o.headless, channel: o.panelChannel });
         return new RunHost({
@@ -60,6 +65,7 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<Daemon> {
           dwellMs: o.dwellMs ?? dwellFromEnv(),
           headless: o.headless,
           openPanel: async () => panel?.open(),
+          openRecord: async () => panel?.openRecord(),
         });
       },
     });

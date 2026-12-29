@@ -10,6 +10,23 @@ export function cut(s: string, max: number): string {
   return s.length > max ? `${s.slice(0, max)}…(잘림)` : s;
 }
 
+/**
+ * 찾는 글이 없을 때 사람이 견줄 수 있게, 앞부분이 가장 길게 같은 줄을 고른다. 절반도 같지 않으면 없다.
+ * text는 이미 가린 것이어야 하고, 줄은 자르지 않고 돌려준다.
+ */
+export function closestLine(want: string, text: string): string | undefined {
+  const target = want.replace(/\s+/g, ' ').trim();
+  let best: { line: string; same: number } | undefined;
+  for (const raw of text.split('\n')) {
+    const line = raw.replace(/\s+/g, ' ').trim();
+    let same = best?.same ?? Math.ceil(target.length / 2) - 1;
+    const before = same;
+    while (same < target.length && line.includes(target.slice(0, same + 1))) same++;
+    if (same > before) best = { line, same };
+  }
+  return best?.line;
+}
+
 /** 이미 가린 화면 읽기를 에이전트에게 돌려줄 크기로 줄인다. 하나라도 줄였으면 truncated를 붙인다 */
 export function trimSnapshot<T extends Snapshot>(seen: T): T {
   let truncated = seen.truncated ?? false;

@@ -131,7 +131,7 @@ describe('주행 한 바퀴', () => {
     await s.ui('judge', { caseId: '1', index: 2, verdict: 'pass', memo: '좋음' });
     await s.ui('finalize', {});
     expect(await done).toMatchObject({ status: 'finalized', ended: true, notionUrl: 'https://www.notion.so/x' });
-    expect(await ok('report')).toMatchObject({ phase: 'finalized', report: null, runDir: dir });
+    expect(await ok('report')).toMatchObject({ phase: 'finalized', report: join(dir, 'report.md'), runDir: dir });
     expect(s.engine().secrets).toEqual([SECRET]);
     expect(seen.join()).not.toContain(s.d.uiToken);
     expect(seen.join()).not.toContain(SECRET);
@@ -301,7 +301,7 @@ describe('상태와 보고서', () => {
     await s.ui('stop', {});
     const r = await qav(['report']);
     expect(r.code).toBe(0);
-    expect(r.body).toMatchObject({ phase: 'stopped', ended: true, report: null, notionUrl: null });
+    expect(r.body).toMatchObject({ phase: 'stopped', ended: true, report: join(r.body.runDir, 'report.md'), notionUrl: null });
     expect(r.body.images).toEqual([{ file: join(r.body.runDir, 'a1.png'), caption: '[1] 로그인 - 실패한 액션: 로그인 누르기' }]);
     readFileSync(r.body.images[0].file);
   });

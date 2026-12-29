@@ -1,11 +1,11 @@
 import { chromium } from 'playwright';
 import type { BrowserContext, Dialog, ElementHandle, Frame, Page } from 'playwright';
 import type { ActionRequest, ProgramCheck } from '../core/types.js';
-import type { BrowserEngine, LaunchOptions, PerformOptions, PerformResult, SnapElement, Snapshot } from './engine.js';
+import type { BrowserEngine, CheckResult, LaunchOptions, PerformOptions, PerformResult, SnapElement, Snapshot } from './engine.js';
 import { bounded, engineError, EngineError, StaleRefError, StoppedError } from './errors.js';
 import { NavigationGuard } from './guard.js';
 import { Input, needsElement, whenAllowed } from './input.js';
-import { drawOverlay } from './overlay.js';
+import { drawOverlay, showOverlay } from './overlay.js';
 import { inPage, PAGE_ATTRS, PASSWORD_ATTR, REF_ATTR, SECRET_ATTR } from './page-script.js';
 import type { PageRequest, PageResults } from './page-script.js';
 
@@ -216,7 +216,7 @@ export class PlaywrightEngine implements BrowserEngine {
     }
   }
 
-  async check(c: ProgramCheck, signal?: AbortSignal): Promise<{ ok: boolean; actual: string }> {
+  async check(c: ProgramCheck, signal?: AbortSignal): Promise<CheckResult> {
     const until = Date.now() + this.checkMs;
     for (;;) {
       const seen = await this.look(c).catch((e) => {
@@ -231,7 +231,7 @@ export class PlaywrightEngine implements BrowserEngine {
     }
   }
 
-  private async look(c: ProgramCheck): Promise<{ ok: boolean; actual: string }> {
+  private async look(c: ProgramCheck): Promise<CheckResult> {
     if (c.kind === 'url') {
       const url = this.currentUrl();
       return { ok: matchesPattern(url, c.pattern), actual: url };
@@ -242,7 +242,7 @@ export class PlaywrightEngine implements BrowserEngine {
       // 줄의 일부만 돌려주면 비밀값이 잘려 가려지지 않으므로 줄째 돌려준다
       const line = text.split('\n').map(squash).find((l) => l.includes(want));
       if (line !== undefined) return { ok: true, actual: line.length > 1000 ? c.value : line };
-      return squash(text).includes(want) ? { ok: true, actual: c.value } : { ok: false, actual: '화면에 이 글자가 없음' };
+      return squash(text).includes(want) ? { ok: true, actual: c.value } : { ok: false, actual: '화면에 이 글자가 없음', text };
     }
     const { frames, missing } = await this.visibleFrames(this.active());
     if (missing) return { ok: false, actual: '답하지 않는 틀이 있어 확인하지 못함' };
@@ -284,7 +284,7 @@ export class PlaywrightEngine implements BrowserEngine {
     return (await Promise.all(read)).flat();
   }
 
-  async screenshot(o: { maskRefs: string[] }): Promise<Buffer> {
+  async screenshot(o: { maskRefs: string[]; hideMarks?: boolean }): Promise<Buffer> {
     const page = this.active();
     const known = this.frames.get(page) ?? [page.mainFrame()];
     const refs = o.maskRefs.flatMap((ref) => {
@@ -294,9 +294,12 @@ export class PlaywrightEngine implements BrowserEngine {
     });
     const always = page.frames().map((f) => f.locator(ALWAYS_MASKED));
     try {
+      if (o.hideMarks) await bounded(page.evaluate(showOverlay, false), { ms: SCRIPT_MS });
       return await page.screenshot({ mask: [...refs, ...always], maskColor: '#333333', timeout: SCRIPT_MS });
     } catch (e) {
       throw engineError(e);
+    } finally {
+      if (o.hideMarks) await bounded(page.evaluate(showOverlay, true), { ms: 1000 }).catch(() => {});
     }
   }
 

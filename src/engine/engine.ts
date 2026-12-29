@@ -64,6 +64,13 @@ export interface PerformResult {
   valueMatched?: false;
 }
 
+export interface CheckResult {
+  ok: boolean;
+  actual: string;
+  /** 찾는 글이 없을 때, 가리지 않은 화면의 글 전체. 부른 쪽이 가린 뒤에 비슷한 줄을 고른다 */
+  text?: string;
+}
+
 /** 던지는 오류는 StaleRefError, StoppedError, EngineError 가운데 하나다. 브라우저의 원문은 EngineError.detail에만 담는다 */
 export interface BrowserEngine {
   launch(o: LaunchOptions): Promise<void>;
@@ -86,7 +93,7 @@ export interface BrowserEngine {
    */
   perform(req: ActionRequest, o: PerformOptions): Promise<PerformResult>;
   /** 참이 되기를 잠깐 기다렸다가 답한다 */
-  check(c: ProgramCheck, signal?: AbortSignal): Promise<{ ok: boolean; actual: string }>;
+  check(c: ProgramCheck, signal?: AbortSignal): Promise<CheckResult>;
   /** 활성 탭의 모든 틀에서 보이는 글. 입력 칸의 값과 이 도구의 표시는 넣지 않는다 */
   visibleText(): Promise<string>;
   /**
@@ -94,8 +101,8 @@ export interface BrowserEngine {
    * 화면 읽기에서 번호를 받지 않은 칸에는 액션에 쓸 수 없는 모양의 번호를 붙이고, 이미 있는 번호는 바꾸지 않는다.
    */
   fieldValues(): Promise<{ ref: string; value: string }[]>;
-  /** maskRefs의 요소를 가리고 찍는다. 이미 없어진 번호는 건너뛴다 */
-  screenshot(o: { maskRefs: string[] }): Promise<Buffer>;
+  /** maskRefs의 요소를 가리고 찍는다. 이미 없어진 번호는 건너뛴다. hideMarks면 이 도구의 커서와 말풍선을 숨기고 찍는다 */
+  screenshot(o: { maskRefs: string[]; hideMarks?: boolean }): Promise<Buffer>;
   currentUrl(): string;
   close(): Promise<void>;
 }

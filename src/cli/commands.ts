@@ -75,7 +75,7 @@ export const AGENT_COMMANDS: readonly Command[] = [
     options: { note: { value: '글', summary: '더 못 간 까닭 같은 메모' }, timeout: TIMEOUT },
   },
   { name: 'status', summary: '상태를 본다. state는 no_daemon, no_run, active(도는 주행), ended(끝난 주행)' },
-  { name: 'report', summary: '보고서 파일과 그림의 전체 경로를 돌려준다. 멈추거나 마무리한 뒤에도 된다' },
+  { name: 'report', summary: '보고서 파일과 그림의 전체 경로를 돌려준다. 끝나지 않은 주행이면 주행 폴더와 단계만 돌려준다' },
 ];
 
 /** 사람이 터미널에서 쓰는 명령. 표준 입력이 터미널이 아니면 거절한다 */
@@ -127,6 +127,8 @@ export const ERROR_CODES: Readonly<Record<CliErrorCode, string>> = {
   cancelled: '명령이 끊겨 취소됨',
   action_failed: '액션을 했지만 실패함. 케이스의 실패로 기록된다',
   engine: '브라우저에서 오류가 남',
+  no_view: '사람의 화면에 보일 상태를 만들지 못해 새 일을 받지 않음. 사람에게 알린다',
+  run_full: '이 주행의 기록이 상한에 닿음. qav done으로 끝내고 새 주행에서 이어 간다',
   too_large: '보낸 것이 너무 큼',
   unauthorized: '열쇠값이 맞지 않음. 다른 데몬이 돌고 있을 수 있다',
   forbidden: '이 도구가 보낸 요청이 아님',

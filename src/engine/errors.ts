@@ -1,3 +1,6 @@
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+
 /** 요소 번호가 낡아 가리키는 요소를 하나로 정할 수 없음 */
 export class StaleRefError extends Error {}
 
@@ -6,6 +9,12 @@ export class StoppedError extends Error {}
 
 /** 사람이 일시중지해 지금은 입력할 수 없음. 재개를 기다렸다가 준비됐는지부터 다시 본다 */
 export class PausedError extends Error {}
+
+/** 어느 폴더에서 쳐도 되는 설치 명령. npx는 부른 폴더에 따라 다른 버전의 것을 설치할 수 있다 */
+function installCommand(): string {
+  const cli = join(dirname(createRequire(import.meta.url).resolve('playwright/package.json')), 'cli.js');
+  return `"${process.execPath}" "${cli}" install chromium`;
+}
 
 /** 에이전트에게 돌려주는 문구. 브라우저의 원문은 주소나 화면의 글이 섞일 수 있어 기록에만 남긴다 */
 const MESSAGES = {
@@ -16,7 +25,7 @@ const MESSAGES = {
   no_tab: '그 번호의 탭이 없습니다',
   navigation: '주소로 이동하지 못했습니다',
   timeout: '브라우저가 정해진 시간 안에 답하지 않았습니다',
-  no_browser: 'Chromium이 설치되어 있지 않습니다. 이 도구를 설치한 폴더에서 npx playwright install chromium을 실행해 주세요',
+  no_browser: 'Chromium이 설치되어 있지 않습니다. 터미널에서 다음을 그대로 실행해 주세요:',
   closed: '브라우저의 창이나 탭이 닫혔습니다',
   unknown: '브라우저에서 오류가 났습니다',
 } as const;
@@ -28,7 +37,7 @@ export class EngineError extends Error {
     readonly kind: EngineErrorKind,
     readonly detail?: string,
   ) {
-    super(MESSAGES[kind]);
+    super(kind === 'no_browser' ? `${MESSAGES[kind]} ${installCommand()}` : MESSAGES[kind]);
     this.name = 'EngineError';
   }
 }

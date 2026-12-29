@@ -1,3 +1,4 @@
+import { breather } from './breathe.js';
 import { decodeLayer, EscapedText } from './escapes.js';
 import { secretProblem } from './secrets.js';
 import type { SecretInfo, SecretStore } from './secrets.js';
@@ -85,6 +86,11 @@ export class Redactor {
   /** 보관함에서 이미 읽은 값. 바뀌지 않았으면 다시 읽지 않는다 */
   private known = new Map<string, SecretInfo & { value: string }>();
 
+  /** 이미 가려 본 글. 아는 비밀값이 늘면 버린다 */
+  private done = new Map<string, string>();
+  /** 아는 비밀값이 늘 때마다 커진다 */
+  private version = 0;
+
   constructor(private readonly store: SecretStore) {}
 
   /** 등록된 비밀값과, 넣어도 되는 사이트. 등록되지 않은 이름이면 undefined */
@@ -94,7 +100,10 @@ export class Redactor {
   }
 
   private remember(name: string, value: string): void {
-    if (value !== '' && !this.seen.has(value)) this.seen.set(value, patternOf(name, value));
+    if (value === '' || this.seen.has(value)) return;
+    this.seen.set(value, patternOf(name, value));
+    this.done.clear();
+    this.version++;
   }
 
   text(s: string): string {
@@ -112,14 +121,16 @@ export class Redactor {
    * 객체와 목록 안의 모든 글을 바꾼 새 값을 돌려준다. 속성 이름과, keep에 든 속성의 값은 그대로 둔다.
    * clean이 있으면 가린 글을 한 번 더 다듬고 다시 가린다.
    * lenient면 읽지 못한 비밀값이 있어도 이미 아는 값만 가리고 돌려준다(이미 가려서 기록한 것을 다시 보일 때만 쓴다).
+   * remember면 글마다 일의 양을 따로 세고 결과를 기억한다. 이미 기록한 것을 되풀이해 보일 때 쓴다. 쌓인 양이 많아도 하나씩은 이미 가릴 수 있었던 글이다.
    */
-  deep<T>(v: T, keep?: ReadonlySet<string>, o: { lenient?: boolean; clean?: (s: string) => string } = {}): T {
+  deep<T>(v: T, keep?: ReadonlySet<string>, o: { lenient?: boolean; clean?: (s: string) => string; remember?: boolean } = {}): T {
     let ready = false;
     const budget = new Budget();
     const walk = (x: unknown): unknown => {
       if (typeof x === 'string') {
         if (!ready) this.refresh(o.lenient);
         ready = true;
+        if (o.remember) return this.remembered(x);
         const safe = this.replace(x, budget);
         return o.clean ? this.replace(o.clean(safe), budget) : safe;
       }
@@ -130,6 +141,40 @@ export class Redactor {
       return x;
     };
     return walk(v) as T;
+  }
+
+  /** 보관함의 지금 값을 익힌다. 돌려주는 번호가 앞과 같으면 가린 결과도 같다 */
+  sync(lenient = false): number {
+    this.refresh(lenient);
+    return this.version;
+  }
+
+  /** 되풀이해 가릴 글. 보관함을 다시 읽지 않으므로 sync를 먼저 부르고, 다 쓴 뒤에 번호가 그대로인지 본다 */
+  again(s: string): string {
+    return this.remembered(s);
+  }
+
+  /** remember로 가릴 것을 쉬어 가며 미리 가려 둔다. 이 뒤의 deep은 오래 걸리지 않는다 */
+  async warm(v: unknown, keep: ReadonlySet<string>, lenient = false): Promise<void> {
+    this.refresh(lenient);
+    const breathe = breather();
+    const walk = async (x: unknown): Promise<void> => {
+      if (typeof x === 'string') {
+        this.remembered(x);
+        await breathe();
+      } else if (Array.isArray(x)) {
+        for (const inner of x) await walk(inner);
+      } else if (x !== null && typeof x === 'object') {
+        for (const [k, inner] of Object.entries(x)) if (!keep.has(k)) await walk(inner);
+      }
+    };
+    await walk(v);
+  }
+
+  private remembered(s: string): string {
+    let safe = this.done.get(s);
+    if (safe === undefined) this.done.set(s, (safe = this.replace(s, new Budget())));
+    return safe;
   }
 
   /** 보관함의 지금 값을 익힌다. 하나라도 읽지 못하면, 읽을 수 있는 것을 모두 익힌 뒤에 오류를 낸다 */

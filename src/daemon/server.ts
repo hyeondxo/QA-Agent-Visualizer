@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -9,6 +9,7 @@ import type { ActionRequest, RunConfig, Verdict } from '../core/types.js';
 import { agentAllowed, newToken, trustedOrigin, uiAllowed } from './auth.js';
 import { AgentError, bad } from './errors.js';
 import type { RunHost } from './host.js';
+import { hasRun } from './past.js';
 import type { HumanAnswer, RunController } from './run.js';
 
 /** 오래 기다리는 호출은 이만큼마다 "아직"이라고 답하고, 부른 쪽이 다시 부른다 */
@@ -18,7 +19,8 @@ const MAX_PLAN_BODY = 1024 * 1024 + 1024;
 /** 넘친 본문도 여기까지는 받아서 버린다. 받지 않고 끊으면 부른 쪽이 까닭을 읽지 못한다 */
 const MAX_DISCARD = 16 * 1024 * 1024;
 const MAX_LISTENERS = 20;
-const PING_MS = 15_000;
+/** 화면에 살아 있다고 알리는 간격 */
+const BEAT_MS = 4_000;
 const TYPES: Record<string, string> = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', js: 'text/javascript; charset=utf-8' };
 
 class HttpError extends Error {
@@ -49,6 +51,7 @@ export interface ServerOptions {
   hostFor(o: { port: number; uiToken: string }): RunHost;
   staticDir: string;
   holdMs?: number;
+  beatMs?: number;
 }
 
 export interface Server {
@@ -96,6 +99,7 @@ async function readBody(req: IncomingMessage, max: number): Promise<unknown> {
 /** 127.0.0.1에서만 듣는다 */
 export async function startServer(o: ServerOptions): Promise<Server> {
   const holdMs = o.holdMs ?? HOLD_MS;
+  const beatMs = o.beatMs ?? BEAT_MS;
   const agentToken = newToken();
   const uiToken = newToken();
   let host: RunHost | undefined;
@@ -117,7 +121,7 @@ export async function startServer(o: ServerOptions): Promise<Server> {
     'POST start': {
       shape: { config: 'object' },
       run: async (b) => {
-        const { runId } = (await host!.start(b.config as unknown as RunConfig)).view();
+        const { runId } = (await host!.start(b.config as unknown as RunConfig)).glance;
         return { runId, runDir: runDir(runId) };
       },
     },
@@ -156,7 +160,7 @@ export async function startServer(o: ServerOptions): Promise<Server> {
         const current = run();
         current.agentDone(b.note as string | undefined);
         const { finalized } = await current.waitFinalized(hold(b));
-        return finalized ? { status: 'finalized', ...current.report() } : { status: 'waiting' };
+        return finalized ? { status: 'finalized', ...(await current.report()) } : { status: 'waiting' };
       },
     },
   };
@@ -164,15 +168,17 @@ export async function startServer(o: ServerOptions): Promise<Server> {
   /** 버튼 하나. 누른 뒤의 상태는 사건 흐름으로 간다 */
   const button = (shape: Shape, press: (run: RunController, b: Body) => void): Route => ({ shape, run: (b) => (press(run(), b), { ok: true }) });
   const ui: Record<string, Route> = {
-    'GET state': { run: () => host!.current()?.view() ?? null },
+    'GET state': { run: () => host!.uiState() },
+    'GET runs': { run: () => host!.runs() },
+    'POST record': { shape: {}, run: async () => (await host!.openRecord(), { ok: true }) },
     'POST approve': button({ revision: 'number' }, (r, b) => r.approve(b.revision as number)),
     'POST return': button({ memo: 'string' }, (r, b) => r.returnPlan(b.memo as string)),
     'POST pause': button({}, (r) => r.pause()),
     'POST resume': button({}, (r) => r.resume()),
     'POST stop': button({}, (r) => r.stop()),
     'POST human': button({ outcome: 'string' }, (r, b) => r.humanAnswer(b.outcome as 'done')),
-    'POST judge': button({ caseId: 'string', index: 'number', verdict: 'string', memo: 'string' }, (r, b) =>
-      r.judge(b.caseId as string, b.index as number, b.verdict as Verdict, b.memo as string)),
+    'POST judge': button({ caseId: 'string', index: 'number', verdict: 'string', memo: 'string', 'scene?': 'number' }, (r, b) =>
+      r.judge(b.caseId as string, b.index as number, b.verdict as Verdict, b.memo as string, b.scene as number | undefined)),
     'POST finalize': button({}, (r) => r.finalize()),
   };
 
@@ -193,7 +199,7 @@ export async function startServer(o: ServerOptions): Promise<Server> {
     send(res, 200, reply);
   };
 
-  /** 상태가 바뀔 때마다 전체를 보낸다 */
+  /** 상태가 바뀔 때마다 전체를 보내고, 그 사이에도 살아 있다는 신호를 보낸다 */
   const stream = (res: ServerResponse): void => {
     if (listeners >= MAX_LISTENERS) throw new HttpError(429, 'busy', '열린 화면이 너무 많습니다');
     listeners++;
@@ -202,18 +208,18 @@ export async function startServer(o: ServerOptions): Promise<Server> {
     const push = (): void => {
       if (queued) return;
       queued = true;
-      setImmediate(() => {
+      setImmediate(async () => {
+        await host!.current()?.warm();
         queued = false;
-        if (res.destroyed) return;
-        try {
-          res.write(`event: state\ndata: ${JSON.stringify(host!.current()?.view() ?? null)}\n\n`);
-        } catch {
-          res.end(); // 상태를 만들지 못했다. 화면이 다시 이으면 그때의 상태를 보낸다
-        }
+        const state = await host!.uiState();
+        if (!res.destroyed) res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
       });
     };
     const off = host!.onChange(push);
-    const ping = setInterval(() => res.write(': \n\n'), PING_MS);
+    // 다음 신호가 언제 올지 함께 알려, 화면이 얼마나 조용하면 이상한지 안다
+    const beat = (): void => void res.write(`event: beat\ndata: ${beatMs}\n\n`);
+    beat();
+    const ping = setInterval(beat, beatMs);
     res.on('close', () => {
       listeners--;
       clearInterval(ping);
@@ -229,12 +235,12 @@ export async function startServer(o: ServerOptions): Promise<Server> {
   };
 
   const handle = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    res.setHeader('content-security-policy', "default-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
+    res.setHeader('content-security-policy', "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
     res.setHeader('x-content-type-options', 'nosniff');
     res.setHeader('referrer-policy', 'no-referrer');
     if (!trustedOrigin(req, port)) throw new HttpError(403, 'forbidden', '이 도구가 보낸 요청이 아닙니다');
     // 주소를 풀어 읽지 않는다. 풀면 ..이 사라져 다른 경로가 된다
-    const path = (req.url ?? '/').split('?')[0]!;
+    const [path = '/', query] = (req.url ?? '/').split('?');
     const [, area, ...rest] = path.split('/');
     const name = `${req.method} ${rest.join('/')}`;
     if (area === 'agent') {
@@ -246,10 +252,18 @@ export async function startServer(o: ServerOptions): Promise<Server> {
       if (!uiAllowed(req, uiToken)) throw new HttpError(401, 'unauthorized', '이 창은 qav start나 qav panel로 열어야 합니다');
       if (!host) throw new HttpError(503, 'busy', '아직 준비하는 중입니다');
       if (name === 'GET events') return stream(res);
+      // 지난 주행은 읽기만 한다. 다른 경로에서는 run을 보지 않는다
+      const past = new URLSearchParams(query).get('run');
+      if (past !== null && (name === 'GET state' || rest[0] === 'shot')) {
+        if (!hasRun(past)) throw new HttpError(404, 'not_found', '없는 주행입니다');
+        if (name === 'GET state') return send(res, 200, await host.past(past));
+      }
       if (req.method === 'GET' && rest[0] === 'shot') {
         const file = rest.slice(1).join('/');
         if (!/^[as]\d+\.png$/.test(file)) throw new HttpError(400, 'bad_request', '스크린샷의 이름이 아닙니다');
-        return serveFile(res, join(runDir(run().view().runId), file), 'image/png');
+        const path = join(runDir(past ?? run().glance.runId), file);
+        if (!(await lstat(path).catch(() => undefined))?.isFile()) throw new HttpError(404, 'not_found', '없는 파일입니다');
+        return serveFile(res, path, 'image/png');
       }
       return answer(Object.hasOwn(ui, name) ? ui[name] : undefined, req, res);
     }

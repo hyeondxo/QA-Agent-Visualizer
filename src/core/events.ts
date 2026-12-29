@@ -24,6 +24,8 @@ export class EventLog {
   /** 실패한 쓰기를 아직 지우지 못했을 때, 되돌아갈 길이 */
   private rollbackTo: number | undefined;
   private readonly ops: FileOps;
+  /** 마지막 사건의 시각. 화면과 보고서가 시각으로 줄을 세우므로, 같은 순간에 쓴 것도 뒤의 것이 뒤에 오게 한다 */
+  private lastAt = 0;
 
   constructor(
     private readonly file: string,
@@ -34,7 +36,8 @@ export class EventLog {
 
   append(body: RunEventBody): RunEvent {
     this.prepare();
-    const event: RunEvent = { at: new Date().toISOString(), ...body };
+    const at = Math.max(Date.now(), this.lastAt + 1);
+    const event: RunEvent = { at: new Date(at).toISOString(), ...body };
     const size = existsSync(this.file) ? statSync(this.file).size : 0;
     try {
       this.ops.append(this.file, `${JSON.stringify(event)}\n`, { mode: 0o600 });
@@ -43,6 +46,7 @@ export class EventLog {
       this.rollBack({ quiet: true });
       throw e;
     }
+    this.lastAt = at;
     return event;
   }
 
@@ -68,6 +72,7 @@ export class EventLog {
         else truncateSync(this.file, lineStart);
       }
     }
+    this.lastAt = Date.parse(this.readAll().at(-1)?.at ?? '') || 0;
     this.ready = true;
   }
 

@@ -41,9 +41,9 @@ describe('표시와 스크린샷', () => {
   });
 
   /** 칸 안쪽의 픽셀이 모두 한 색인지 */
-  const flat = async (selector: string, maskRefs: string[], frame = 0): Promise<boolean> => {
+  const flat = async (selector: string, maskRefs: string[], frame = 0, hideMarks = false): Promise<boolean> => {
     const box = (await active().frames()[frame]!.locator(selector).boundingBox())!;
-    const { width, pixel } = decode(await s.engine.screenshot({ maskRefs }));
+    const { width, pixel } = decode(await s.engine.screenshot({ maskRefs, hideMarks }));
     const scale = width / (await active().evaluate(() => innerWidth));
     const colors = new Set<string>();
     for (let y = box.y + 4; y < box.y + box.height - 4; y++) {
@@ -51,6 +51,20 @@ describe('표시와 스크린샷', () => {
     }
     return colors.size === 1;
   };
+
+  it('hideMarks면 스타일 태그를 막는 화면에서도 말풍선 없이 찍고, 찍은 뒤에는 표시가 그대로 있다', async () => {
+    await active().evaluate(() => {
+      document.body.innerHTML = '<div id="empty" style="position:fixed;left:0;top:0;width:100vw;height:200px;background:#fff"></div>';
+      const csp = document.createElement('meta');
+      csp.httpEquiv = 'content-security-policy';
+      csp.content = "style-src 'none'";
+      document.head.append(csp);
+    });
+    await s.engine.point(null, '가리는 말', 0, signal);
+    expect(await flat('#empty', [])).toBe(false);
+    expect(await flat('#empty', [], 0, true)).toBe(true);
+    expect(await flat('#empty', [])).toBe(false);
+  });
 
   it('maskRefs로 준 칸은 스크린샷에서 가려지고, 없어진 번호는 건너뛴다', async () => {
     const { ref } = await find('textbox', '좌석 수');

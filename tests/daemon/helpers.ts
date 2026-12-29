@@ -83,3 +83,11 @@ export const called = (engine: FakeEngine, method: 'point' | 'perform' | 'snapsh
 };
 export const shots = () => readdirSync(runDir('r1')).filter((f) => f.endsWith('.png'));
 export const recorded = (runId = 'r1') => readFileSync(join(runDir(runId), 'events.jsonl'), 'utf8');
+/** 케이스 2의 사람 판단 장면 */
+export const sceneOf = (run: RunController): number | undefined => run.view().cases[1]!.expectations[0]!.scene;
+
+/** 표의 이름과 값을 읽는다 */
+export function cells(markdown: string): Record<string, string> {
+  const rows = markdown.split('\n').map((l) => l.split(/(?<!\\)\|/).slice(1, -1).map((s) => s.trim()));
+  return Object.fromEntries(rows.flatMap((r, i) => (rows[i + 1]?.[0] === '---' ? r.map((name, n) => [name, rows[i + 2]![n]!]) : [])));
+}

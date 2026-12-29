@@ -1,6 +1,6 @@
 import type { BlockReason } from '../core/types.js';
 
-export type AgentErrorCode = BlockReason | 'bad_request' | 'busy' | 'engine' | 'secret_unavailable' | 'no_run' | 'unfinished_run';
+export type AgentErrorCode = BlockReason | 'bad_request' | 'busy' | 'engine' | 'secret_unavailable' | 'no_run' | 'unfinished_run' | 'no_view' | 'run_full';
 
 /** 에이전트나 화면의 요청을 받아들일 수 없을 때의 오류 */
 export class AgentError extends Error {

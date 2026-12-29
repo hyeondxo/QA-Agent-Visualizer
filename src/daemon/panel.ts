@@ -21,6 +21,8 @@ const remove = (dir: string): void => rmSync(dir, { recursive: true, force: true
  */
 export class PanelWindow {
   private context: BrowserContext | undefined;
+  private panel: Page | undefined;
+  private record: Page | undefined;
   private opening: Promise<void> | undefined;
 
   constructor(private readonly o: { port: number; uiToken: string; headless?: boolean; channel?: string }) {}
@@ -34,16 +36,33 @@ export class PanelWindow {
     await this.context?.close().catch(() => {});
   }
 
+  /** 전체 기록 창. 패널과 같은 브라우저에 열어, 데몬이 붙이는 머리말을 함께 쓴다. 지난 주행을 보던 창이면 지금 주행으로 돌린다 */
+  async openRecord(): Promise<void> {
+    if (!this.context) return;
+    const url = `${this.origin}/record.html`;
+    const page = this.recordPage() ?? (this.record = await this.context.newPage());
+    if (page.url() !== url) await page.goto(url);
+    await page.bringToFront();
+  }
+
   /** 시험에서 창 안을 볼 때 쓴다 */
   page(): Page | undefined {
-    return this.context?.pages()[0];
+    return this.context && !this.panel?.isClosed() ? this.panel : undefined;
+  }
+
+  recordPage(): Page | undefined {
+    return this.context && !this.record?.isClosed() ? this.record : undefined;
+  }
+
+  private get origin(): string {
+    return `http://127.0.0.1:${this.o.port}`;
   }
 
   private async show(): Promise<void> {
     const shown = this.page();
     if (shown) return shown.bringToFront();
     await this.close(); // macOS에서는 창을 닫아도 브라우저가 남는다
-    const origin = `http://127.0.0.1:${this.o.port}`;
+    const { origin } = this;
     const url = `${origin}/panel.html`;
     const profile = mkdtempSync(join(homeDir(), PROFILE_PREFIX));
     const context = await chromium.launchPersistentContext(profile, {
@@ -69,6 +88,7 @@ export class PanelWindow {
       return route.continue(headers ? { headers } : {}).catch(() => {});
     });
     const page = context.pages()[0] ?? (await context.newPage());
+    this.panel = page;
     await page.goto(url);
     await this.placeRight(context, page).catch(() => {}); // 자리를 옮기지 못해도 쓸 수 있다
   }

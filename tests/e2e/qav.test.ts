@@ -1,9 +1,9 @@
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { startDemo } from '../../demo/server.js';
 import { main } from '../../src/cli/main.js';
 import { homeDir, runDir } from '../../src/core/paths.js';
@@ -14,37 +14,11 @@ import { PlaywrightEngine } from '../../src/engine/playwright.js';
 import { isolateHome, tempDir } from '../daemon/helpers.js';
 import { descendants } from '../daemon/processes.js';
 import { daemon } from '../daemon/server-helpers.js';
+import { shell } from './shell.js';
 
 /** 빌드한 qav 명령과 보이지 않는 진짜 브라우저로 처음부터 끝까지 돈다 */
 isolateHome();
 const PASSWORD = 'made-up-pass-1';
-
-beforeAll(() => {
-  const node = (...args: string[]): void => void execFileSync(process.execPath, args, { stdio: 'pipe' });
-  node('node_modules/typescript/bin/tsc', '-p', '.');
-  node('node_modules/typescript/bin/tsc', '-p', 'tsconfig.demo.json');
-  node('scripts/copy-assets.mjs');
-}, 60_000);
-
-/** qav를 따로 된 프로세스로 돌린다 */
-function shell() {
-  const outputs: string[] = [];
-  const qav = (...args: string[]): Promise<{ code: number; body: any }> =>
-    new Promise((done) => {
-      execFile(process.execPath, [resolve('dist/cli/bin.js'), ...args], { env: { ...process.env, QAV_HEADLESS: '1' } }, (e, out, err) => {
-        outputs.push(out, err);
-        const code = e ? Number(e.code) : 0;
-        // NODE_DEBUG가 켜져 있으면 Node가 앞뒤에 제 글을 쓴다
-        done({ code, body: JSON.parse((code === 0 ? out : err).split('\n').find((l) => l.startsWith('{'))!) });
-      }).stdin!.end();
-    });
-  const ok = async (...args: string[]) => {
-    const r = await qav(...args);
-    expect(r.code, `${args.join(' ')}: ${JSON.stringify(r.body)}`).toBe(0);
-    return r.body;
-  };
-  return { qav, ok, outputs };
-}
 
 it('일반 화면, 끼워진 틀, 새 탭, 파일 올리기를 명령만으로 한 바퀴 돈다', async () => {
   const demo = await startDemo();
@@ -146,12 +120,13 @@ it('일반 화면, 끼워진 틀, 새 탭, 파일 올리기를 명령만으로 �
 
   expect(await ok('done', '--timeout', '0')).toEqual({ status: 'waiting' });
   const done = ok('done', '--timeout', '30');
-  expect(await press('judge', { caseId: '3', index: 1, verdict: 'pass', memo: '좋음' })).toBe(200);
+  const scene = await d.panel!.page()!.evaluate(async () => (await (await fetch('/ui/state')).json()).cases[2].expectations[1].scene as number);
+  expect(await press('judge', { caseId: '3', index: 1, verdict: 'pass', memo: '좋음', scene })).toBe(200);
   expect(await press('finalize')).toBe(200);
   expect(await done).toMatchObject({ status: 'finalized' });
 
   const report = await ok('report');
-  expect(report).toMatchObject({ phase: 'finalized', report: null });
+  expect(report).toMatchObject({ phase: 'finalized', report: join(runDir(report.runId), 'report.md') });
   expect(report.images.map((i: { caption: string }) => i.caption)).toEqual([
     '[2] 결제 금액 - 실패: 결제 금액이 예상과 같음', '[3] 결제 틀 - 사람 판단: 어색하지 않음',
   ]);

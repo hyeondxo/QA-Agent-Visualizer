@@ -1,6 +1,6 @@
 import { appendFileSync, readFileSync, statSync, truncateSync } from 'node:fs';
 import { join } from 'node:path';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { EventLog } from '../../src/core/events.js';
 import { tempDir } from '../temp.js';
 
@@ -81,4 +81,16 @@ describe('쓰다가 실패했을 때', () => {
     log.append({ type: 'resumed' });
     expect(new EventLog(file).readAll().map((e) => e.type)).toEqual(['paused', 'resumed']);
   });
+});
+
+it('같은 순간이나 시계가 뒤로 간 뒤에 쓴 사건도, 다시 연 뒤에도 시각이 언제나 앞의 것보다 뒤다', () => {
+  vi.useFakeTimers({ now: new Date('2026-01-01T00:00:01.000Z') });
+  onTestFinished(() => void vi.useRealTimers());
+  const log = new EventLog(file);
+  log.append({ type: 'paused' });
+  log.append({ type: 'resumed' });
+  vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+  log.append({ type: 'paused' });
+  new EventLog(file).append({ type: 'resumed' });
+  expect(new EventLog(file).readAll().map((e) => e.at.slice(17))).toEqual(['01.000Z', '01.001Z', '01.002Z', '01.003Z']);
 });

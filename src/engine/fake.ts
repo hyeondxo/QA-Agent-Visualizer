@@ -1,6 +1,9 @@
 import type { ActionRequest, DialogNotice, ProgramCheck } from '../core/types.js';
 import { PausedError, StoppedError } from './engine.js';
-import type { BrowserEngine, LaunchOptions, PerformOptions, PerformResult, SnapElement, Snapshot, UploadFile } from './engine.js';
+import type { BrowserEngine, CheckResult, LaunchOptions, PerformOptions, PerformResult, SnapElement, Snapshot, UploadFile } from './engine.js';
+
+/** 한 점짜리 그림 */
+const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
 
 /** 신호가 오면 바로 끝나는 기다림 */
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -33,11 +36,13 @@ export class FakeEngine implements BrowserEngine {
   denyPorts: readonly number[] = [];
   hosts: string[] = [];
   elements: SnapElement[] = [];
-  checkResult = { ok: true, actual: '환영합니다' };
+  checkResult: CheckResult = { ok: true, actual: '환영합니다' };
   snapshotError?: Error;
   performError?: Error;
   checkError?: Error;
   screenshotError?: Error;
+  /** 스크린샷마다 표시를 숨기고 찍었는지 */
+  readonly hidden: boolean[] = [];
   /** 관문과 입력 사이에 넣는 지연. 계약을 어긴 엔진을 흉내 낸다 */
   delayAfterGateMs?: number;
   onPoint?: () => void;
@@ -110,7 +115,7 @@ export class FakeEngine implements BrowserEngine {
     return {};
   }
 
-  async check(c: ProgramCheck): Promise<{ ok: boolean; actual: string }> {
+  async check(c: ProgramCheck): Promise<CheckResult> {
     this.calls.push('check');
     this.checks.push(c);
     if (this.checkError) throw this.checkError;
@@ -125,12 +130,13 @@ export class FakeEngine implements BrowserEngine {
     return this.fields;
   }
 
-  async screenshot(o: { maskRefs: string[] }): Promise<Buffer> {
+  async screenshot(o: { maskRefs: string[]; hideMarks?: boolean }): Promise<Buffer> {
     this.calls.push('screenshot');
     if (this.screenshotError) throw this.screenshotError;
     this.masks.push(o.maskRefs);
+    this.hidden.push(o.hideMarks ?? false);
     this.onScreenshot?.();
-    return Buffer.from('png');
+    return PIXEL;
   }
 
   currentUrl(): string {

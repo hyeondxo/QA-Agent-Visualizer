@@ -1,0 +1,130 @@
+import { join } from 'node:path';
+import { breather } from '../core/breathe.js';
+import type { Redactor } from '../core/redact.js';
+import type { CaseView, EngineFailure, ExpectationView, RunView } from '../core/state.js';
+import type { Shot } from '../core/types.js';
+import { cleanUrlsIn } from '../core/urls.js';
+import { actionTags, caseTags, clock, duringTurn, engineText, failureText, JUDGE, noShotText, OMITTED, passNotes, RESULT, retriedTag, sinceScene, STOPPED, tally, undoneSteps, verdictTag, verifyText, when } from '../ui/labels.js';
+import { flat } from '../ui/text.js';
+import { plain, short } from './markdown.js';
+
+export interface Report {
+  markdown: string;
+  /** 실패한 것과 사람이 판단하는 것의 그림. file은 전체 경로 */
+  images: { file: string; caption: string }[];
+}
+
+const table = (cells: [string, string | number][]): string[] => {
+  const row = (values: (string | number)[]): string => `| ${values.join(' | ')} |`;
+  return [row(cells.map(([name]) => name)), row(cells.map(() => '---')), row(cells.map(([, value]) => value))];
+};
+
+/**
+ * 사람이 읽고 다른 곳에 옮겨 적을 보고서. 받은 글은 글마다 먼저 가린 뒤에 꾸미고, 다 만든 줄을 한 번 더 가린다.
+ * 꾸미며 넣은 역슬래시가 비밀값을 갈라 놓으면 뒤의 것만으로는 알아보지 못한다.
+ * 큰 주행이면 오래 걸리므로 쉬어 간다. 그 사이에 비밀값이 늘었는지는 부른 쪽이 본다.
+ */
+export async function buildReport(view: RunView, redactor: Redactor, runDir: string): Promise<Report> {
+  redactor.sync();
+  const breathe = breather();
+  // 계획서와 주행 이름은 승인한 그대로 기록하므로, 거기에 든 주소도 여기서 정리한다
+  const safe = (s: string): string => redactor.again(cleanUrlsIn(redactor.again(s)));
+  const text = (s: string): string => plain(short(safe(s)));
+  const images: Report['images'] = [];
+  const picture = (s: Shot, caption: string): string => {
+    if (s.screenshot === undefined) return `  - 그림: ${noShotText(s)}`;
+    images.push({ file: join(runDir, s.screenshot), caption: flat(safe(caption)) });
+    return `  - 그림: ![${text(caption)}](${s.screenshot})`;
+  };
+
+  const trouble = (list: EngineFailure[]): string[] => list.map((f) => `도구 오류: ${text(engineText(f))}`);
+
+  const expectation = (c: CaseView, x: ExpectationView, index: number): string[] => {
+    const tags = [x.verdict ? verdictTag(x.verdict).text : x.verify === 'human' ? RESULT.needs_human.text : RESULT.unchecked.text, retriedTag(x)?.text].filter((t) => t !== undefined);
+    return [
+      `- **${tags.join(', ')}** (판정: ${JUDGE[x.judge ?? x.verify]}) ${text(x.text)}`,
+      ...(x.verdict === 'fail' && x.verify !== 'human' ? [`  - 기대: ${text(verifyText(x))}`] : []),
+      ...(x.verdict === 'fail' && x.actual !== undefined ? [`  - 실제: ${text(x.actual)}`] : []),
+      ...(x.verdict ? [] : trouble(view.engineFailures.filter((f) => f.caseId === c.id && f.index === index)).map((t) => `  - ${t}`)),
+      ...(x.reason !== undefined ? [`  - ${x.judge === 'human' ? '메모' : '이유'}: ${text(x.reason)}`] : []),
+      ...(x.verify === 'human' ? [picture(x, `[${c.id}] ${c.title} - 사람 판단: ${x.text}`), ...(sinceScene(x) ? [`  - ${sinceScene(x)}`] : [])]
+        : x.verdict === 'fail' ? [picture(x, `[${c.id}] ${c.title} - 실패: ${x.text}`)] : []),
+    ];
+  };
+
+  /** 하나씩 줄로 바꿔 이어 붙인다 */
+  const gather = async <T>(items: T[], toLines: (item: T, i: number) => string[]): Promise<string[]> => {
+    const out: string[] = [];
+    for (const [i, item] of items.entries()) {
+      out.push(...toLines(item, i));
+      await breathe();
+    }
+    return out;
+  };
+
+  /** 그대로 끝난 액션은 빼고, 사람이 알아야 할 딱지가 붙은 것만 적는다 */
+  const notable = (c: Pick<CaseView, 'id' | 'title' | 'actions'>, since: number) => gather(c.actions, (a) => {
+    const tags = actionTags(a, view).map((t) => t.text);
+    if (a.status === 'done' && tags.length === 1) return [];
+    const { say, expect, unplannedReason } = a.request;
+    return [
+      `- ${clock(a.at)} **${tags.join(', ')}**${a.revision < since ? ` (앞선 계획 ${a.revision})` : ''} ${text(say)}`,
+      ...(unplannedReason !== undefined ? [`  - 계획 밖의 이유: ${text(unplannedReason)}`] : []),
+      ...(a.status === 'failed' && expect !== undefined ? [`  - 기대: ${text(expect)}`] : []),
+      ...(a.error !== undefined ? [`  - 실제: ${text(a.error)}`] : []),
+      ...(a.url !== undefined && a.status === 'failed' ? [`  - 주소: ${text(a.url)}`] : []),
+      ...(a.request.kind === 'goto' && a.request.url !== undefined && a.blockedReason === 'host' && !a.inputSent ? [`  - 막힌 주소: ${text(a.request.url)}`] : []),
+      ...view.blockedNavigations.filter((b) => b.actionId === a.actionId).map((b) => `  - 막힌 주소: ${text(b.url)}`),
+      ...(a.status === 'failed' ? [picture(a, `[${c.id}] ${c.title} - 실패한 액션: ${say}`)] : []),
+    ];
+  });
+
+  const n = tally(view);
+  const stopped = view.phase === 'stopped';
+  const lines = [
+    `# ${text(view.config.name)} (${when(view.startedAt)})`,
+    '',
+    ...(stopped ? [`**중단됨**: ${STOPPED[view.stopReason ?? 'person']}. 여기까지의 결과입니다.`, ''] : []),
+    ...table([
+      ...n.results,
+      ...(stopped ? [['상태', '중단됨'] as [string, string]] : []),
+    ]),
+    '',
+    '따로 센 것',
+    '',
+    ...table(n.apart),
+    ...(view.dialogsOmitted ? ['', `${OMITTED}.`] : []),
+    ...(view.agentNote !== undefined ? ['', `에이전트의 메모: ${text(view.agentNote)}`] : []),
+  ];
+
+  if (view.cases.length) {
+    lines.push('', '| 번호 | 케이스 | 결과 |', '| --- | --- | --- |', ...await gather(view.cases, (c) => [`| ${text(c.id)} | ${text(c.title)} | ${passNotes(c).join(', ') || RESULT[c.result].text} |`]));
+  }
+
+  for (const c of view.cases) {
+    const actions = await notable(c, c.sinceRevision);
+    lines.push('', `## ${text(`[${c.id}] ${c.title}`)}`, '', `결과: ${caseTags(c).map((t) => t.text).join(', ')}`);
+    if (c.source !== undefined) lines.push('', `출처: ${text(c.source)}`);
+    lines.push('', ...await gather(c.expectations, (x, i) => expectation(c, x, i)));
+    const undone = undoneSteps(c);
+    if (undone.length) lines.push('', `액션이 없는 계획 줄: ${undone.map((i) => `${i + 1}. ${text(c.steps[i]!)}`).join(', ')}`);
+    const mine = new Set(c.actions.map((a) => a.actionId));
+    const unread = trouble(view.engineFailures.filter((f) => f.caseId === undefined && f.actionId !== undefined && mine.has(f.actionId)));
+    if (unread.length) lines.push('', ...unread.map((t) => `- ${t}`));
+    if (actions.length) lines.push('', '눈여겨볼 액션', '', ...actions);
+  }
+
+  if (view.priorFailures.length) {
+    lines.push('', '## 앞선 계획에서의 실패', '');
+    lines.push(...await gather(view.priorFailures, (f) =>
+      [`- ${f.passedLater ? '**뒤에 통과로 바뀜** ' : ''}${text(failureText(f))}`, ...(f.detail === undefined ? [] : [`  - 실제: ${text(f.detail)}`])]));
+  }
+  const removed: string[] = [];
+  for (const c of view.removedCases) removed.push(...await notable(c, Infinity));
+  if (removed.length) lines.push('', '## 빠진 케이스의 액션', '', ...removed);
+  if (view.humanTurns.length) {
+    lines.push('', '## 사람 차례', '', ...await gather(view.humanTurns, (t, i) => [`- ${clock(t.startedAt)}~${t.endedAt ? clock(t.endedAt) : ''} ${text(t.ask)}`, ...duringTurn(view, i).map((d) => `  - ${text(d)}`)]));
+  }
+  lines.push('', '---', '', `기록 위치: ${runDir.includes('`') ? text(runDir) : `\`${runDir}\``}`, '');
+  return { markdown: (await gather(lines, (l) => [redactor.again(l)])).join('\n'), images };
+}

@@ -1,3 +1,9 @@
+/** 찍는 동안 표시를 숨기거나 다시 보인다. 화면의 규칙(CSP)이 막지 않도록 style 태그를 쓰지 않는다 */
+export function showOverlay(shown: boolean): void {
+  const host = document.querySelector<HTMLElement>('qav-overlay');
+  if (host) host.style.visibility = shown ? 'visible' : 'hidden';
+}
+
 /** 화면 맨 위 층에 커서, 테두리, 말풍선을 그린다. 글로 바뀌어 브라우저로 넘어가므로 바깥의 것을 쓸 수 없다 */
 export function drawOverlay(o: { box: { x: number; y: number; width: number; height: number } | null; label: string; moveMs: number }): void {
   let host = document.querySelector<HTMLElement>('qav-overlay');
@@ -15,6 +21,7 @@ export function drawOverlay(o: { box: { x: number; y: number; width: number; hei
     }
     document.documentElement.append(host);
   }
+  host.style.visibility = 'visible';
   // 대화 상자보다 위에 오도록 맨 위 층에 다시 올린다
   try {
     if (host.matches(':popover-open')) host.hidePopover();

@@ -1,7 +1,7 @@
 import type { RunEvent } from '../core/types.js';
 import { bad } from './errors.js';
 
-export function assertRevisions(events: RunEvent[]): void {
+export function assertRevisions(events: readonly RunEvent[]): void {
   let last = 0;
   for (const e of events) {
     if (e.type !== 'plan_submitted') continue;

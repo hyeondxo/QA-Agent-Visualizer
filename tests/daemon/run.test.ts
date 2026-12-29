@@ -5,7 +5,7 @@ import { runDir } from '../../src/core/paths.js';
 import type { ActionRequest } from '../../src/core/types.js';
 import { RunController } from '../../src/daemon/run.js';
 import { StaleRefError } from '../../src/engine/engine.js';
-import { approved, called, click, code, fillSecret, isolateHome, options, plan, recorded, SECRET, setup, shots, sleep, tempDir } from './helpers.js';
+import { approved, called, click, code, fillSecret, isolateHome, options, plan, recorded, SECRET, setup, shots, sleep, tempDir, sceneOf } from './helpers.js';
 
 isolateHome();
 
@@ -288,6 +288,14 @@ describe('확인', () => {
     expect(shots()).toEqual([x.screenshot]);
   });
 
+  it('액션의 스크린샷에는 도구의 표시가 있고, 확인과 판단의 장면에는 없다', async () => {
+    const { run, engine } = approved();
+    await run.act(click);
+    await run.check('1', 0);
+    await run.check('2', 0);
+    expect(engine.hidden).toEqual([false, true, true]);
+  });
+
   it('장면이 없는 사람 판단 항목은 케이스를 끝낼 때 한 장 남긴다', async () => {
     const { run } = approved();
     await run.check('1', 2);
@@ -350,7 +358,7 @@ describe('사람', () => {
     const { run } = approved();
     expect(() => run.judge('1', 0, 'pass', '')).toThrow();
     await run.endCase('2');
-    run.judge('2', 0, 'pass', '좋음');
+    run.judge('2', 0, 'pass', '좋음', sceneOf(run));
     expect(run.view().cases[1]).toMatchObject({ result: 'pass', expectations: [{ judge: 'human', reason: '좋음' }] });
   });
 

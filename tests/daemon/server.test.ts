@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { connect } from 'node:net';
 import { networkInterfaces } from 'node:os';
@@ -70,7 +70,7 @@ describe('열쇠값과 출처', () => {
     expect(page.text).not.toContain(d.uiToken);
     for (const path of ['/panel.html', '/none.html', '/agent/status', '/ui/state', '/']) {
       const { headers } = await send(d.port, 'GET', path);
-      expect(headers['content-security-policy']).toBe("default-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
+      expect(headers['content-security-policy']).toBe("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'");
       expect(headers['x-content-type-options']).toBe('nosniff');
     }
   });
@@ -97,7 +97,7 @@ describe('도구 자신의 포트', () => {
   });
 
   it('포트를 모르면 주행을 열 수 있는 것이 만들어지지 않는다', () => {
-    const o = { engineFor: () => { throw new Error(); }, secrets: {} as never, dwellMs: 0, openPanel: async () => {} };
+    const o = { engineFor: () => { throw new Error(); }, secrets: {} as never, dwellMs: 0, openPanel: async () => {}, openRecord: async () => {} };
     for (const port of [0, NaN, undefined as never]) expect(() => new RunHost({ ...o, port })).toThrow(/포트/);
   });
 });
@@ -127,6 +127,8 @@ describe('요청의 모양', () => {
     await agent('act', { request: click });
     expect((await ui('shot/a1.png')).headers['content-type']).toBe('image/png');
     expect((await ui('shot/a9.png')).status).toBe(404);
+    symlinkSync(join(homeDir(), 'daemon.json'), join(runDir((await ui('state')).body.runId), 'a8.png'));
+    expect((await ui('shot/a8.png')).status).toBe(404);
     for (const name of ['../daemon.json', '..%2f..%2fdaemon.json', 'events.jsonl', 'a1.png/..', 'a1.png%00']) expect([name, (await ui(`shot/${name}`)).status]).toEqual([name, 400]);
     for (const path of ['/../daemon.json', '/daemon.json', '/', '/constructor.js', '/ui.map']) expect((await send(d.port, 'GET', path)).status).toBe(404);
     for (const path of ['approve', '__proto__', 'constructor', 'toString']) expect((await agent(path)).status).toBe(404);
@@ -324,11 +326,10 @@ describe('주행의 처음과 끝', () => {
     await ui('stop', {});
     const { status, body } = await agent('report');
     expect(status).toBe(200);
-    expect(body).toMatchObject({ phase: 'stopped', ended: true, report: null, notionUrl: null });
+    expect(body).toMatchObject({ phase: 'stopped', ended: true, report: join(body.runDir, 'report.md'), notionUrl: null });
     expect(body.images.map((i: { caption: string }) => i.caption)).toEqual(['[1] 로그인 - 실패: 환영', '[2] 보기 - 사람 판단: 보기 좋음']);
     for (const { file } of body.images) expect(statSync(file).isFile()).toBe(true);
-    writeFileSync(join(body.runDir, 'report.md'), '보고서');
-    expect((await agent('report')).body.report).toBe(join(body.runDir, 'report.md'));
+    expect(readFileSync(body.report, 'utf8')).toContain('**중단됨**');
   });
 
   it('승인 대기 중에 서버를 닫았다 다시 띄우면 이어서 승인할 수 있다', async () => {

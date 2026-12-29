@@ -28,12 +28,12 @@ export class Shooter {
   }
 
   /** 스크린샷을 남긴다. 찍지 못하면 까닭을 남기고, 이미 끝난 액션이나 확인의 결과는 바꾸지 않는다 */
-  async capture(name: string, signal?: AbortSignal): Promise<Shot> {
+  async capture(name: string, signal: AbortSignal, o: { hideMarks?: boolean } = {}): Promise<Shot> {
     try {
       const before = await this.findSecrets(signal);
       if (before.visible) return { screenshotSkipped: 'secret_visible' };
       const maskRefs = [...new Set([...this.maskRefs, ...before.refs])];
-      const png = await bounded(this.engine.screenshot({ maskRefs }), { ms: CALL_MS, signal });
+      const png = await bounded(this.engine.screenshot({ maskRefs, ...o }), { ms: CALL_MS, signal });
       // 찍는 사이에 나타난 비밀값이 그림에 남았을 수 있으면 버린다
       const after = await this.findSecrets(signal);
       if (after.visible || after.refs.some((ref) => !maskRefs.includes(ref))) return { screenshotSkipped: 'secret_visible' };

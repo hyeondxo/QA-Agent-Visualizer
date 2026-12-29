@@ -1,5 +1,6 @@
 import { request } from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
+import { resolve } from 'node:path';
 import { afterEach } from 'vitest';
 import { MemorySecretStore } from '../../src/core/secrets.js';
 import { startDaemon } from '../../src/daemon/main.js';
@@ -21,7 +22,8 @@ export function send(port: number, method: string, path: string, o: { headers?: 
   return new Promise((resolve, reject) => {
     const data = o.raw ?? (o.body === undefined ? undefined : JSON.stringify(o.body));
     const headers = { ...(data === undefined ? {} : { 'content-type': 'application/json' }), ...o.headers };
-    const req = request({ host: '127.0.0.1', port, method, path, headers, signal: o.signal }, (res) => {
+    // 쉬던 연결을 다시 쓰면 서버가 닫은 것을 만날 수 있어 매번 새로 잇는다
+    const req = request({ agent: false, host: '127.0.0.1', port, method, path, headers, signal: o.signal }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
       res.on('error', reject);
@@ -52,7 +54,7 @@ export async function daemon(o: DaemonOptions = {}) {
       engines.push(new FakeEngine());
       return engines.at(-1)!;
     },
-    secrets, dwellMs: 0, panel: false, headless: true, holdMs: 60, ...o,
+    secrets, dwellMs: 0, panel: false, headless: true, holdMs: 60, staticDir: resolve('dist/ui'), ...o,
   });
   running.add(d);
   const close = async (): Promise<void> => {

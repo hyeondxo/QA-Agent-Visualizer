@@ -60,14 +60,25 @@ export function cleanUrl(url: string): string {
   if (scheme) {
     const slash = path.search(/[\\/]/);
     const authority = slash < 0 ? path : path.slice(0, slash);
-    path = path.slice(authority.lastIndexOf('@') + 1);
+    const at = authority.lastIndexOf('@') + 1;
+    // 따옴표가 끼면 주소의 어디까지가 사용자 정보인지 알 수 없으므로, 뺐다는 것을 남긴다
+    path = (/["<>]/.test(authority.slice(0, at)) ? `${MASK}@` : '') + path.slice(at);
   }
   const query = question < 0 ? '' : `?${eachPair(rest.slice(question + 1), /([&;])/)}`;
   return `${scheme ? `${scheme}://` : ''}${eachPair(path, /([;/\\])/)}${query}`;
 }
 
+/** 주소의 시작. 낱말의 경계를 보지 않는다. _www.나 1www.도 다른 도구에서는 주소로 읽힌다 */
+const START = String.raw`(?:[a-z][a-z0-9+.-]{0,30}:[\\/]{2}|(?:https?|wss?):[\\/]|www\.)`;
+/** 따옴표나 <>가 끼어도 빈칸까지는 주소로 본다. 그 바로 뒤에서 다른 주소가 시작하면 거기서 나눈다 */
+const URLS = new RegExp(String.raw`${START}(?:(?!["<>]${START})\S)+`, 'gi');
+/** 주소를 감싼 것. 작은따옴표는 주소에도 쓰이므로 맨 끝의 하나만 본다 */
+const CLOSING = /(?:'|["<>]["'<>)\]},.;:]{0,10})$/;
+
 /** 글에 섞인 주소를 모두 정리한다 */
 export function cleanUrlsIn(text: string): string {
-  // 작은따옴표는 주소에도 쓰이므로 맨 끝의 하나만 주소가 아닌 것으로 본다
-  return text.replace(/(?:https?|wss?):[\\/]{2}[^\s"<>]+/gi, (url) => (url.endsWith("'") ? `${cleanUrl(url.slice(0, -1))}'` : cleanUrl(url)));
+  return text.replace(URLS, (url) => {
+    const closing = CLOSING.exec(url)?.[0] ?? '';
+    return cleanUrl(url.slice(0, url.length - closing.length)) + closing;
+  });
 }

@@ -48,6 +48,23 @@ it('글 안의 따옴표가 든 주소와 ws 주소도 끝까지 정리한다', 
   expect(cleanUrlsIn('WSS://a.example/?token=abc 끝')).toBe('WSS://a.example/?token=‹가림› 끝');
 });
 
+it.each([
+  ['_www.evil.test/?token=TOK', '_www.evil.test/?token=‹가림›'],
+  ['a_www.evil.test/?token=TOK', 'a_www.evil.test/?token=‹가림›'],
+  ['1www.evil.test/?token=TOK 끝', '1www.evil.test/?token=‹가림› 끝'],
+  ['ftp://u:p@e.test/?token=TOK', 'ftp:…'],
+  ['가(FTPS://e.test/?token=TOK', '가(ftps:…'],
+  ['myapp://callback?code=TOK', 'myapp:…'],
+  ['https:/e.test/?token=TOK', 'https://e.test/?token=‹가림›'],
+  ['https://e.test/?a="&token=TOK', 'https://e.test/?a="&token=‹가림›'],
+  ['https://e.test/?a=<b>&token=TOK&x=1', 'https://e.test/?a=<b>&token=‹가림›&x=1'],
+  ['https://e.test/?token="TOK"', 'https://e.test/?token=‹가림›"'],
+  ['https://e.test/"?token=TOK', 'https://e.test/"?token=‹가림›'],
+  ['["https://a.test/1","https://u:TOK@b.test/2"]', '["https://a.test/1","https://b.test/2"]'],
+  ['<a href="https://a.test">me@b.test</a>', '<a href="https://‹가림›@b.test</a>'],
+  ['https://u"x:TOK@b.test/', 'https://‹가림›@b.test/'],
+])('글 안의 %s → %s', (text, want) => expect(cleanUrlsIn(text)).toBe(want));
+
 it('긴 글도 빨리 정리한다', () => {
   const spent = cpuTimer();
   for (const unit of ['https://a.example/?x=', 'https://', ';a', '&key', '%25', '@']) {

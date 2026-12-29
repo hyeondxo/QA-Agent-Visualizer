@@ -5,8 +5,7 @@ import { homeDir } from '../../src/core/paths.js';
 import type { ActionRequest } from '../../src/core/types.js';
 import { RunController } from '../../src/daemon/run.js';
 import {
-  approved, called, click, code, fillSecret, isolateHome, options, plan, recorded, SECRET, setup, shots, sleep, tempDir, unreadable,
-} from './helpers.js';
+  approved, called, click, code, fillSecret, isolateHome, options, plan, recorded, SECRET, setup, shots, sleep, tempDir, unreadable, sceneOf } from './helpers.js';
 
 isolateHome();
 const otherPlan = {
@@ -53,6 +52,14 @@ describe('승인되지 않은 계획', () => {
     expect(() => run.submitPlan(withSecret)).toThrow(/이름으로만/);
     expect(recorded()).not.toContain(SECRET);
     expect(run.view().phase).toBe('awaiting_plan');
+  });
+
+  it('너무 복잡해 거절한 계획서도 제출로 센다', () => {
+    const { run, types, secrets } = setup();
+    for (let i = 0; i < 30; i++) secrets.set(`more-${i}`, `made-up-value-${i}`, []);
+    const steps = Array.from({ length: 200 }, () => '%'.repeat(2000));
+    expect(() => run.submitPlan({ ...plan, cases: [{ ...plan.cases[0]!, steps }] })).toThrow(/너무 복잡/);
+    expect(types()).toContain('plan_rejected');
   });
 
   it('제출은 거절된 것을 포함해 30번까지이고, 다시 떠도 이어서 센다', () => {
@@ -192,7 +199,7 @@ describe('판정의 이력', () => {
   it('사람이 판정한 항목에는 새 장면을 남길 수 없다', async () => {
     const { run, engine } = approved();
     await run.check('2', 0);
-    run.judge('2', 0, 'pass', '');
+    run.judge('2', 0, 'pass', '', sceneOf(run));
     await expect(run.check('2', 0)).rejects.toEqual(code('bad_request'));
     expect(engine.masks).toHaveLength(1);
   });
@@ -201,7 +208,8 @@ describe('판정의 이력', () => {
     const { run, engine } = approved();
     await run.check('2', 0);
     const seen = run.view().cases[1]!.expectations[0]!.screenshot;
-    engine.onScreenshot = () => run.judge('2', 0, 'pass', '');
+    const scene = sceneOf(run);
+    engine.onScreenshot = () => run.judge('2', 0, 'pass', '', scene);
     await expect(run.check('2', 0)).rejects.toEqual(code('bad_request'));
     expect(run.view().cases[1]!.expectations[0]!.screenshot).toBe(seen);
   });
