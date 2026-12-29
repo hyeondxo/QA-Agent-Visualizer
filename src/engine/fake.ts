@@ -1,0 +1,118 @@
+import type { ActionRequest, ProgramCheck } from '../core/types.js';
+import { StoppedError } from './engine.js';
+import type { BrowserEngine, LaunchOptions, PerformOptions, SnapElement, Snapshot } from './engine.js';
+
+/** 신호가 오면 바로 끝나는 기다림 */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stop = (): void => {
+      clearTimeout(timer);
+      reject(new StoppedError('취소됨'));
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', stop);
+      resolve();
+    }, ms);
+    if (signal.aborted) stop();
+    else signal.addEventListener('abort', stop, { once: true });
+  });
+}
+
+/** 시험용 가짜 엔진. 받은 것을 쌓고, 정해 둔 답을 돌려준다 */
+export class FakeEngine implements BrowserEngine {
+  calls: string[] = [];
+  inputs: ActionRequest[] = [];
+  secrets: string[] = [];
+  masks: string[][] = [];
+  checks: ProgramCheck[] = [];
+
+  url = 'http://127.0.0.1/';
+  text = '';
+  fields: { ref: string; value: string }[] = [];
+  denyPorts: readonly number[] = [];
+  hosts: string[] = [];
+  elements: SnapElement[] = [];
+  checkResult = { ok: true, actual: '환영합니다' };
+  snapshotError?: Error;
+  performError?: Error;
+  checkError?: Error;
+  screenshotError?: Error;
+  /** 관문과 입력 사이에 넣는 지연. 계약을 어긴 엔진을 흉내 낸다 */
+  delayAfterGateMs?: number;
+  onPoint?: () => void;
+  beforeGate?: () => void;
+  onPerform?: () => void;
+  onInput?: () => void;
+  onScreenshot?: () => void;
+  private onBlocked?: (url: string) => void;
+
+  async launch(o: LaunchOptions): Promise<void> {
+    this.denyPorts = o.denyPorts;
+    this.hosts = o.hosts;
+    this.onBlocked = o.onBlocked;
+  }
+
+  /** 목록 밖으로의 이동이 막힌 상황을 흉내 낸다 */
+  block(url: string): void {
+    this.onBlocked?.(url);
+  }
+
+  async snapshot(): Promise<Snapshot> {
+    this.calls.push('snapshot');
+    if (this.snapshotError) throw this.snapshotError;
+    return { url: this.url, title: '가짜', tabs: [{ index: 0, url: this.url, active: true }], elements: this.elements };
+  }
+
+  async point(_ref: string | null, _label: string, dwellMs: number, signal: AbortSignal): Promise<void> {
+    this.calls.push('point');
+    this.onPoint?.();
+    await sleep(dwellMs, signal);
+  }
+
+  async perform(req: ActionRequest, o: PerformOptions): Promise<void> {
+    // 진짜 엔진처럼 요소를 찾는 동안 다른 일이 끼어들 틈을 둔다
+    await new Promise((r) => setImmediate(r));
+    this.onPerform?.();
+    if (this.performError) throw this.performError;
+    this.beforeGate?.();
+    o.beforeInput();
+    if (this.delayAfterGateMs !== undefined) await sleep(this.delayAfterGateMs, o.signal);
+    this.calls.push('input');
+    this.inputs.push(req);
+    if (o.secret !== undefined) this.secrets.push(o.secret);
+    this.onInput?.();
+  }
+
+  async check(c: ProgramCheck): Promise<{ ok: boolean; actual: string }> {
+    this.calls.push('check');
+    this.checks.push(c);
+    if (this.checkError) throw this.checkError;
+    return this.checkResult;
+  }
+
+  async visibleText(): Promise<string> {
+    return this.text;
+  }
+
+  async fieldValues(): Promise<{ ref: string; value: string }[]> {
+    return this.fields;
+  }
+
+  async frameUrl(): Promise<string> {
+    return this.url;
+  }
+
+  async screenshot(o: { maskRefs: string[] }): Promise<Buffer> {
+    this.calls.push('screenshot');
+    if (this.screenshotError) throw this.screenshotError;
+    this.masks.push(o.maskRefs);
+    this.onScreenshot?.();
+    return Buffer.from('png');
+  }
+
+  currentUrl(): string {
+    return this.url;
+  }
+
+  async close(): Promise<void> {}
+}

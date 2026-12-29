@@ -1,0 +1,206 @@
+import { describe, expect, it } from 'vitest';
+import { Redactor, SecretUnavailableError } from '../../src/core/redact.js';
+import { MemorySecretStore } from '../../src/core/secrets.js';
+
+function redactorWith(secrets: Record<string, string>): Redactor {
+  const store = new MemorySecretStore();
+  for (const [name, value] of Object.entries(secrets)) store.set(name, value);
+  return new Redactor(store);
+}
+
+it('등록된 값을 이름으로 바꾼다', () => {
+  expect(redactorWith({ 'qa-password': 'S3cret!x' }).text('pw=S3cret!x')).toBe('pw=‹qa-password›');
+});
+
+it('URL 인코딩된 값도 바꾼다', () => {
+  const r = redactorWith({ 'qa-password': 'S3cret!x y' });
+  expect(r.text('?p=S3cret%21x%20y')).toBe('?p=‹qa-password›');
+  expect(r.text('?p=S3cret!x%20y')).toBe('?p=‹qa-password›');
+  expect(r.text('?p=S3cret%21x+y')).toBe('?p=‹qa-password›');
+});
+
+it('객체 안쪽의 글자도 바꾼다', () => {
+  const r = redactorWith({ 'qa-password': 'S3cret!x' });
+  expect(r.deep({ a: [{ b: '앞S3cret!x뒤' }], n: 1, z: null })).toEqual({ a: [{ b: '앞‹qa-password›뒤' }], n: 1, z: null });
+});
+
+it('한 값이 다른 값을 품고 있어도 긴 값이 통째로 가려진다', () => {
+  expect(redactorWith({ short: 'abcdef', long: 'abcdefgh' }).text('x abcdefgh y')).toBe('x ‹long› y');
+});
+
+it('뒤에 등록한 값도 가린다', () => {
+  const store = new MemorySecretStore();
+  const r = new Redactor(store);
+  store.set('late', 'later-value');
+  expect(r.text('later-value')).toBe('‹late›');
+});
+
+it('6글자보다 짧은 값은 등록을 거절한다', () => {
+  const store = new MemorySecretStore();
+  expect(() => store.set('pin', '12345')).toThrow();
+  store.set('pin', '123456');
+  expect(store.names()).toEqual(['pin']);
+});
+
+it('이름에 값이 들어 있으면 거절한다', () => {
+  expect(() => new MemorySecretStore().set('my-hunter22', 'hunter22')).toThrow();
+});
+
+it('바꾸거나 지운 옛 값도 계속 가린다', () => {
+  const store = new MemorySecretStore();
+  const r = new Redactor(store);
+  store.set('pw', 'first-value');
+  r.text('');
+  store.set('pw', 'second-value');
+  expect(r.text('first-value second-value')).toBe('‹pw› ‹pw›');
+  store.remove('pw');
+  expect(r.text('first-value second-value')).toBe('‹pw› ‹pw›');
+});
+
+describe('값을 읽지 못할 때', () => {
+  const broken = (get: () => string | undefined): Redactor =>
+    new Redactor({ get, set() {}, remove() {}, names: () => ['pw'] });
+
+  it('가리지 못한 글을 돌려주지 않고 거절한다', () => {
+    expect(() => broken(() => undefined).text('아무 글')).toThrow(SecretUnavailableError);
+    expect(() => broken(() => { throw new Error('잠김'); }).deep({ a: ['아무 글'] })).toThrow(SecretUnavailableError);
+  });
+
+  it('가릴 글이 없으면 보관함을 읽지 않는다', () => {
+    expect(broken(() => undefined).deep({ type: 'stopped', n: 1 }, new Set(['type']))).toEqual({ type: 'stopped', n: 1 });
+  });
+});
+
+describe('다른 모양으로 나타난 값', () => {
+  const value = `a"b\\c&d<e'f g/h`;
+  const r = redactorWith({ pw: value, card: '4111111111111111' });
+  const html = value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+  it.each([
+    ['그대로', value],
+    ['두 번 URL 인코딩', encodeURIComponent(encodeURIComponent(value))],
+    ['소문자 URL 인코딩', encodeURIComponent(value).toLowerCase()],
+    ['JSON', JSON.stringify(value).slice(1, -1)],
+    ['JSON 안의 JSON', JSON.stringify(JSON.stringify(value)).slice(3, -3)],
+    ['유니코드 이스케이프', [...value].map((c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`).join('')],
+    ['HTML', html],
+    ['HTML 숫자', [...value].map((c) => `&#x${c.charCodeAt(0).toString(16)};`).join('')],
+  ])('%s', (_name, shape) => {
+    expect(r.text(`앞[${shape}]뒤`)).toBe('앞[‹pw›]뒤');
+  });
+
+  it.each(['4111 1111 1111 1111', '4111-1111-1111-1111', '4111\n1111\n1111\n1111', '4111%201111%201111%201111', '4111111111111111'])(
+    '카드 번호 %j',
+    (shape) => expect(r.text(`앞 ${shape} 뒤`)).toBe('앞 ‹card› 뒤'),
+  );
+
+  it('나눠 적어 등록한 번호도 붙여 쓴 모양까지 가린다', () => {
+    expect(redactorWith({ card: '4111-1111 1111-1111' }).text('4111111111111111')).toBe('‹card›');
+  });
+});
+
+it('겹친 두 비밀값은 구간을 합쳐 남는 글자가 없다', () => {
+  expect(redactorWith({ a: 'abcdef', b: 'defghi' }).text('xabcdefghiy')).toBe('x‹a›‹b›y');
+});
+
+it('스스로 겹쳐 나타나도 꼬리가 남지 않는다', () => {
+  expect(redactorWith({ a: 'abcabca' }).text('xabcabcabcay')).toBe('x‹a›y');
+});
+
+describe('걸리는 시간', () => {
+  const run = '\\'.repeat(4);
+  it.each<[string, Record<string, string>, string]>([
+    ['역슬래시 10만 자', { pw: 'S3cret!x' }, '\\'.repeat(100_000)],
+    ['역슬래시 네 개가 이어진 비밀값과 역슬래시 200자', { pw: `${run}ab` }, '\\'.repeat(200)],
+    ['역슬래시로만 된 비밀값과 역슬래시 2만 자', { pw: `${run}${run}` }, '\\'.repeat(20_000)],
+    ['%25 사슬', { pw: '%%%%%%a' }, '%25'.repeat(20_000)],
+    ['&amp; 사슬', { pw: '&&&&&&a' }, '&amp;'.repeat(20_000)],
+    ['&#0 사슬', { pw: 'S3cret!x' }, `&#${'0'.repeat(100_000)}`],
+    ['나눠 쓴 숫자', { card: '11111111111111112' }, '1    '.repeat(20_000)],
+  ])('%s', (_name, secrets, text) => {
+    const r = redactorWith(secrets);
+    const at = performance.now();
+    r.text(text);
+    expect(performance.now() - at).toBeLessThan(200);
+  });
+
+  it('상한보다 긴 글은 가리지 않은 채 돌려주지 않고 거절한다', () => {
+    expect(() => redactorWith({ pw: 'S3cret!x' }).text('가'.repeat(2_000_001))).toThrow(/너무 깁니다/);
+  });
+});
+
+it('역슬래시가 이어진 비밀값도 겹쳐 이스케이프한 모양까지 가린다', () => {
+  const value = '\\\\host\\x9';
+  const r = redactorWith({ pw: value });
+  expect(r.text(`[${value}]`)).toBe('[‹pw›]');
+  expect(r.text(`[${JSON.stringify(JSON.stringify(value)).slice(3, -3)}]`)).toBe('[‹pw›]');
+});
+
+it('한글과 그림 글자가 든 비밀값의 이스케이프된 모양도 가린다', () => {
+  const value = '비밀번호🔑x';
+  const r = redactorWith({ pw: value });
+  const units = Array.from({ length: value.length }, (_, i) => `\\u${value.charCodeAt(i).toString(16).padStart(4, '0')}`).join('');
+  for (const shape of [value, encodeURIComponent(value), encodeURIComponent(encodeURIComponent(value)), units]) {
+    expect(r.text(`[${shape}]`)).toBe('[‹pw›]');
+  }
+});
+
+it('공백이 +로 바뀐 뒤 한 번 더 인코딩된 값도 가린다', () => {
+  const r = redactorWith({ pw: 'correct horse battery', card: '4111111111111111' });
+  expect(r.text('/login?next=%2Fgo%3Fp%3Dcorrect%2Bhorse%2Bbattery')).toBe('/login?next=%2Fgo%3Fp%3D‹pw›');
+  expect(r.text('c=4111%2B1111%2B1111%2B1111;')).toBe('c=‹card›;');
+  expect(r.text('correct%252Bhorse%252Bbattery')).toBe('‹pw›');
+});
+
+it.each(['%20', '%20%20', '%2520', '%2B%20'])('숫자 사이의 %s 와 겹치는 숫자가 있어도 앞자리가 남지 않는다', (separator) => {
+  for (const value of ['20002220', '20202020', '25202520']) {
+    expect(redactorWith({ a: value }).text(`앞 ${[...value].join(separator)} 뒤`)).toBe('앞 ‹a› 뒤');
+  }
+});
+
+describe('섞어 이스케이프한 값', () => {
+  const json = (s: string): string => JSON.stringify(s).slice(1, -1);
+  const html = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  const url = encodeURIComponent;
+  const orders: [string, ((s: string) => string)[]][] = [
+    ['JSON → URL', [json, url]],
+    ['JSON → HTML', [json, html]],
+    ['HTML → URL', [html, url]],
+    ['HTML → JSON', [html, json]],
+    ['URL → HTML', [url, html]],
+    ['JSON → URL → URL', [json, url, url]],
+    ['JSON → HTML → URL', [json, html, url]],
+    ['JSON → URL → JSON → URL', [json, url, json, url]],
+  ];
+  it.each(orders)('%s', (_name, steps) => {
+    for (const value of ['hunt"er2pw', 'hunt\\er2pw', `a"b\\c&d<e'f g/h`, '비밀"번호&🔑', 'p"q\\n&z']) {
+      const shape = steps.reduce((s, step) => step(s), value);
+      expect(redactorWith({ pw: value }).text(`[${shape}]`)).toBe('[‹pw›]');
+    }
+  });
+
+  it('주소의 쿼리에 든 JSON', () => {
+    expect(redactorWith({ pw: 'hunt"er2pw' }).text('https://a.example/?d=%7B%22p%22%3A%22hunt%5C%22er2pw%22%7D')).toBe(
+      'https://a.example/?d=%7B%22p%22%3A%22‹pw›%22%7D',
+    );
+  });
+});
+
+describe('가리는 데 쓸 수 없는 값', () => {
+  const stored = (value: string): Redactor => new Redactor({ get: () => value, set() {}, remove() {}, names: () => ['pw'] });
+  it.each([['너무 긴 값', 'a'.repeat(257)], ['폭 없는 글자가 붙은 값', 'S3cret!x\u200b'], ['공백이 붙은 값', 'S3cret!x ']])(
+    '이미 저장된 %s은 읽지 못한 것과 같다',
+    (_name, value) => expect(() => stored(value).text('아무 글')).toThrow(SecretUnavailableError),
+  );
+
+  it('화면에 다시 보일 때는 공백을 떼어 낸 값이라도 가린다', () => {
+    expect(stored('S3cret!x\n').deep('값은 S3cret!x', undefined, { lenient: true })).toBe('값은 ‹pw›');
+  });
+
+  it('가장 긴 비밀값도 오래 걸리지 않는다', () => {
+    const r = redactorWith({ pw: '1'.repeat(256), pw2: 'a'.repeat(256) });
+    const at = performance.now();
+    r.text('1'.repeat(20_000) + 'a'.repeat(20_000));
+    expect(performance.now() - at).toBeLessThan(1000);
+  });
+});
