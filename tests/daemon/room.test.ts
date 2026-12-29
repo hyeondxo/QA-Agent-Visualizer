@@ -13,7 +13,7 @@ describe('주행 하나의 크기', () => {
     for (let i = 0; i < 30; i++) secrets.set(`more-${i}`, `made-up-value-${i}`, []);
     for (let i = 0; i < 120; i++) await run.check('1', 1, { verdict: 'fail', reason: '%'.repeat(4000 - i) });
     expect(run.view().cases[0]!.expectations[1]!.attempts).toHaveLength(120);
-  }, 30_000);
+  });
 
   it('뒤에 등록한 비밀값도 이미 가려 둔 글에서 가린다', async () => {
     const { run, secrets } = approved();
@@ -45,7 +45,7 @@ describe('주행 하나의 크기', () => {
     run.agentDone('여기까지');
     run.finalize();
     expect(run.view().phase).toBe('finalized');
-  }, 60_000);
+  });
 
   it('글이 많이 쌓인 주행에 비밀값을 새로 등록해도, 다시 가리는 동안 멈춤이 바로 듣는다', async () => {
     const s = await driving(plan);
@@ -61,7 +61,7 @@ describe('주행 하나의 크기', () => {
     expect((await acting).body.code).toBe('stopped');
     expect(s.engine().inputs).toEqual([]);
     expect((await state).status).toBe(200);
-  }, 60_000);
+  });
 
   it('상한 가까이 찬 주행에서 보고서를 되풀이해 불러도, 멈춤은 1초 안에 답하고 그 뒤로 입력이 나가지 않는다', async () => {
     const s = await driving(plan, { dwellMs: 400 });

@@ -230,6 +230,18 @@ describe('POST로 연 새 창', () => {
     expect(JSON.stringify(seen)).not.toContain('바깥 화면');
   });
 
+  it('컴퓨터가 바빠 탭이 늦게 닫혀도, 닫힌 뒤에 답한다', async () => {
+    pages['/post'] = (_req, res) => void res.writeHead(302, { location: `${outside.url}/z` }).end();
+    await show(form);
+    const { ref } = await find('button');
+    page().context().prependListener('page', (opened) => {
+      const close = opened.close.bind(opened);
+      opened.close = () => sleep(500).then(() => close());
+    });
+    await expect(act({ kind: 'click', ref })).rejects.toEqual(code('host'));
+    expect((await run.snapshot()).tabs).toHaveLength(1);
+  });
+
   it('목록 안이면 그대로 열린다', async () => {
     pages['/post'] = '<h1>받음</h1>';
     await show(form);

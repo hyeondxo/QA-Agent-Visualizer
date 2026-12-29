@@ -10,7 +10,7 @@ it('시험이 끝나면 임시 폴더에 아무것도 남지 않는다', async (
   const files = ['tests/core/secrets.test.ts', 'tests/daemon/lock.test.ts', 'tests/daemon/panel.test.ts'];
   await promisify(execFile)(process.execPath, ['node_modules/vitest/vitest.mjs', 'run', ...files], { env: { ...process.env, TMPDIR, QAV_TEST_TMP: '', QAV_TEST_SLOW: '' } });
   expect(readdirSync(TMPDIR).filter((name) => /qav|playwright/.test(name))).toEqual([]);
-}, 60_000);
+});
 
 it('시험은 임시 폴더를 tempDir로만 만든다', () => {
   const files = readdirSync('tests', { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts') && !/^temp\./.test(f));

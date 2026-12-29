@@ -39,6 +39,8 @@ export class NavigationGuard {
   arrivals = 0;
   /** 창에서 도는 이동 */
   private readonly navigating = new Map<object, Page>();
+  /** 막은 탭을 치우는 일. 끝나기 전에 답하면 막은 탭이 에이전트에게 보인다 */
+  private readonly removing = new Set<Promise<unknown>>();
 
   constructor(
     private readonly context: BrowserContext,
@@ -67,7 +69,7 @@ export class NavigationGuard {
   private moving(): boolean {
     this.waiting = this.waiting.filter((w) => Date.now() - w.at < PARK_EXPIRES_MS);
     for (const [key, page] of this.navigating) if (page.isClosed()) this.navigating.delete(key);
-    return this.waiting.length > 0 || this.navigating.size > 0;
+    return this.waiting.length > 0 || this.navigating.size > 0 || this.removing.size > 0;
   }
 
   /** 창이 열어도 되는 주소인지. 브라우저가 스스로 띄우는 빈 화면과 오류 화면은 된다 */
@@ -136,9 +138,13 @@ export class NavigationGuard {
   private escaped(page: Page, tab: Tab): boolean {
     if (page.isClosed() || this.windowAllowed(page.url() || 'about:blank')) return false;
     this.o.onBlocked(page.url());
-    if (tab.first === 'loading') void page.close().catch(() => {});
-    else void page.goto('about:blank').catch(() => {});
+    this.remove(tab.first === 'loading' ? page.close() : page.goto('about:blank'));
     return true;
+  }
+
+  private remove(work: Promise<unknown>): void {
+    const removing = work.catch(() => {}).finally(() => this.removing.delete(removing));
+    this.removing.add(removing);
   }
 
   private async reload(page: Page, tab: Tab): Promise<void> {
@@ -185,7 +191,7 @@ export class NavigationGuard {
       if (!blocked) return void session.send('Fetch.continueRequest', { requestId }).catch(() => {});
       this.o.onBlocked(url);
       session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }).catch(() => {});
-      if (top && tab.first === 'loading') void page.close().catch(() => {}); // 새 탭이 한 번도 화면을 띄우지 못했다
+      if (top && tab.first === 'loading') this.remove(page.close()); // 새 탭이 한 번도 화면을 띄우지 못했다
     });
     await session.send('Fetch.enable', {
       patterns: [{ urlPattern: '*', resourceType: 'Document' }, ...this.o.denyPorts.map((port) => ({ urlPattern: `*:${port}/*` }))],

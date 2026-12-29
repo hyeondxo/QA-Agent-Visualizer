@@ -38,7 +38,7 @@ describe('읽는 사이에 바뀐 계획서', () => {
     await press(page, '승인');
     await expect.poll(phase).toBe('running');
     // 브라우저를 띄우고 1초 기다림을 두 번 겪어 혼자 돌려도 4초쯤 걸린다
-  }, 15_000);
+  });
 
   it('확인하기 전에 또 바뀌면, 마지막으로 확인한 계획서와의 차이를 보인다', async () => {
     const { page, submit } = await open();

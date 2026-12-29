@@ -1,6 +1,6 @@
 import type { Page } from 'playwright';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { EngineError, StaleRefError, StoppedError } from '../../src/engine/engine.js';
+import { EngineError, PausedError, StaleRefError, StoppedError } from '../../src/engine/engine.js';
 import { stopAt, useEngine } from './helpers.js';
 
 const { s, perform, open, find } = useEngine();
@@ -141,7 +141,7 @@ describe('늦게 준비되는 요소', () => {
     setTimeout(() => abort.abort(), 100);
     await expect(working).rejects.toThrow(StoppedError);
     expect(await text()).not.toContain('준비됨'); // 준비되기를 기다리지 않고 끝났다
-    await expect.poll(text, { timeout: 4000 }).toContain('준비됨');
+    await expect.poll(text).toContain('준비됨');
     expect(gate.count()).toBe(0);
     expect(await text()).not.toContain('눌림');
     expect((await find('textbox', '늦은 칸')).value).toBe('');
@@ -164,6 +164,26 @@ describe('올리기', () => {
     await perform({ kind: 'upload', ref: (await find(role, name)).ref, file: '메모.txt' }, { file });
     await expect.poll(text).toContain('첫 줄: 첫 줄 내용');
     expect(await text()).toContain('올린 파일: 메모.txt');
+  });
+
+  // 켜자마자 누르면 브라우저가 창의 신호를 가끔 잃어, 올리기가 까닭 없이 실패한다
+  it('파일 고르는 창은 누르기 전에 먼저 가로채 두고, 일시중지한 동안과 끝난 뒤에는 놓아준다', async () => {
+    const listening = (): number => (active() as unknown as { listenerCount(event: string): number }).listenerCount('filechooser');
+    const seen: [string, number][] = [];
+    let paused = false;
+    await perform({ kind: 'upload', ref: (await find('button', '파일 고르기')).ref, file: '메모.txt' }, {
+      file,
+      beforeInput: () => {
+        seen.push(['누르기 전', listening()]);
+        if (paused) return;
+        paused = true;
+        throw new PausedError('일시중지');
+      },
+      resumed: async () => void seen.push(['일시중지', listening()]),
+    });
+    expect(seen.slice(0, 3)).toEqual([['누르기 전', 1], ['일시중지', 0], ['누르기 전', 1]]);
+    expect(listening()).toBe(0);
+    await expect.poll(text).toContain('첫 줄: 첫 줄 내용');
   });
 
   it('파일과 관계없는 버튼이면 정해진 오류로 답한다', async () => {

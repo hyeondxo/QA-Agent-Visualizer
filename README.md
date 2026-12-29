@@ -1,5 +1,7 @@
 # QA-Agent-Visualizer
 
+[![ci](https://github.com/hyeondxo/QA-Agent-Visualizer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hyeondxo/QA-Agent-Visualizer/actions/workflows/ci.yml)
+
 QA 에이전트가 브라우저를 스스로 몰며 시험하는 동안, 사람이 옆 패널에서 무엇을 하는지 함께 보고 멈출 수 있게 하는 로컬 도구입니다. 에이전트는 `qav` 명령으로만 전용 브라우저를 다루고, 사람이 계획서를 승인하기 전에는 아무것도 누를 수 없습니다. 모든 것이 내 컴퓨터 안에서 돌고, 끝나면 기록과 보고서가 폴더에 남습니다.
 
 | 계획서 승인 | 주행 중 | 전체 기록 |
@@ -10,10 +12,14 @@ QA 에이전트가 브라우저를 스스로 몰며 시험하는 동안, 사람�
 
 ## 설치
 
-Node 20 이상이 필요합니다. npm에는 아직 올리지 않아 Git 주소에서 설치합니다. macOS에서만 확인했습니다.
+Node 22 이상이 필요합니다. npm에는 아직 올리지 않아, 저장소를 받아 빌드하고 그 폴더를 전역 명령으로 겁니다. macOS에서만 확인했습니다. 새로 받는 법과 다른 설치 길은 [에이전트에 싣기](docs/agents.md#1-프로그램-설치)에 있습니다.
 
 ```sh
-npm install -g git+https://github.com/hyeondxo/QA-Agent-Visualizer.git
+git clone https://github.com/hyeondxo/QA-Agent-Visualizer.git
+cd QA-Agent-Visualizer
+npm ci
+npm run build
+npm install -g .
 qav --version
 ```
 
@@ -77,6 +83,15 @@ qav --version
 6. 옆 패널의 [전체 기록 열기]에서 장면을 크게 보고 [통과]나 [실패]를 고른 뒤 [마무리]를 누릅니다. 기다리던 `qav done`이 보고서의 자리를 돌려줍니다. `qav done`은 100초가 지나면 `{"status":"waiting"}`으로 끝나므로, 그 사이에 마무리하지 못했으면 `qav done`을 다시 부릅니다.
 7. `qav stop-daemon`으로 끝냅니다.
 
+## 에이전트에 싣기
+
+에이전트가 이 도구를 바르게 쓰게 하는 지침을 [plugin/](plugin/)에 두었습니다. Claude Code에는 플러그인으로, Codex에는 스킬 폴더를 복사해 싣습니다. 에이전트용 명령만 묻지 않고 실행하게 하는 설정도 함께 안내합니다. 어디까지 확인했는지와 자세한 것은 [에이전트에 싣기](docs/agents.md)에 있습니다.
+
+```sh
+claude plugin marketplace add 'hyeondxo/QA-Agent-Visualizer#main'
+claude plugin install qav@qa-agent-visualizer
+```
+
 ## 계획서
 
 - 케이스마다 `id`(영문, 숫자, 점, 밑줄, 붙임표), `title`, `steps`, `expectations`가 있어야 하고 `source`(출처)를 더할 수 있습니다.
@@ -88,7 +103,7 @@ qav --version
 
 ## 명령
 
-옵션마다의 뜻은 `qav <명령> --help`에 있습니다.
+옵션의 뜻과 답의 속성은 `qav <명령> --help`에 있습니다.
 
 ### 에이전트가 쓰는 명령
 
@@ -179,9 +194,8 @@ qav --version
 
 ## 아직 없는 것
 
-- 에이전트에게 이 도구를 쓰는 법을 알려 주는 지침과 플러그인
+- 실제 에이전트가 지침을 따라 도는 것의 확인
 - 노션에 보고서를 적는 일. 지금은 `--notion`의 주소를 보고서 정보에 실어 줄 뿐입니다
-- 저장소의 자동 검사
 - Windows와 Linux에서의 확인
 
 ## 개발
@@ -192,7 +206,7 @@ npm run typecheck
 npm test
 ```
 
-시험은 창이 보이지 않는 Chromium으로 돕니다. 설계는 [docs/design.md](docs/design.md), 만든 순서는 [docs/plans/plan-1-core.md](docs/plans/plan-1-core.md)에 있습니다.
+시험은 창이 보이지 않는 Chromium으로 돕니다. 설계는 [docs/design.md](docs/design.md), 만든 순서는 [1차 계획](docs/plans/plan-1-core.md)과 [2차 계획](docs/plans/plan-2-agent-pack.md)에 있습니다.
 
 ## 라이선스
 

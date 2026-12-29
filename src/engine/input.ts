@@ -1,4 +1,4 @@
-import type { ElementHandle, Frame, Page } from 'playwright';
+import type { ElementHandle, FileChooser, Frame, Page } from 'playwright';
 import type { ActionRequest } from '../core/types.js';
 import { bounded, engineError, EngineError, PausedError, StoppedError } from './errors.js';
 import type { PerformOptions, PerformResult, UploadFile } from './engine.js';
@@ -169,14 +169,33 @@ export class Input {
         () => direct.setInputFiles(payload, { timeout: READY_MS }),
       );
     }
-    // 파일 칸을 숨기고 버튼으로 여는 화면. 고르는 창은 뜨지 않고 여기로 온다
-    const chooser = await this.pass(() => this.clickPoint(), async (at) => {
-      const choosing = this.page.waitForEvent('filechooser', { timeout: NOW_MS, signal: this.o.signal }).catch(() => undefined);
-      await this.page.mouse.click(at.x, at.y);
-      return choosing;
-    });
+    const chooser = await this.openChooser();
     if (!chooser) throw new EngineError('wrong_element');
     await this.pass(async () => {}, () => chooser.setFiles(payload, { timeout: READY_MS }));
+  }
+
+  /**
+   * 파일 칸을 숨기고 버튼으로 여는 화면. 고르는 창은 뜨지 않고 여기로 온다.
+   * 가로채기를 켜자마자 누르면 브라우저가 창의 신호를 잃을 때가 있어, 준비하기 전에 먼저 켠다.
+   */
+  private async openChooser(): Promise<FileChooser | undefined> {
+    let arrived = (_: FileChooser): void => {};
+    const listener = (chooser: FileChooser): void => arrived(chooser);
+    const release = (): void => void this.page.off('filechooser', listener);
+    // 일시중지한 동안에는 사람이 직접 파일을 고를 수 있게 놓아준다
+    const o = { ...this.o, resumed: () => (release(), this.o.resumed()) };
+    try {
+      return await whenAllowed(o, () => frameAddress(this.frame), () => {
+        this.page.on('filechooser', listener);
+        return this.clickPoint();
+      }, async (at) => {
+        const choosing = new Promise<FileChooser>((r) => (arrived = r));
+        await this.page.mouse.click(at.x, at.y);
+        return bounded(choosing, { ms: NOW_MS, signal: this.o.signal }).catch(() => undefined);
+      });
+    } finally {
+      release();
+    }
   }
 
   /** 누를 자리. 보이고, 켜져 있고, 움직임이 멎고, 다른 것에 가려지지 않을 때까지 기다린다 */

@@ -1,0 +1,50 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    # ubuntu에서는 아직 확인한 적이 없어, 통과가 이어질 때까지 실패해도 막지 않는다
+    continue-on-error: ${{ matrix.optional == true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, node: 22 }
+          - { os: macos-latest, node: 24 }
+          - { os: ubuntu-latest, node: 24, optional: true }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: 의존성 설치
+        run: npm ci
+      - name: Chromium 내려받기
+        if: runner.os != 'Linux'
+        run: npx --no-install playwright install chromium
+      - name: Chromium과 OS 라이브러리 내려받기
+        if: runner.os == 'Linux'
+        run: npx --no-install playwright install --with-deps chromium
+      - name: 타입 검사
+        run: npm run typecheck
+      - name: 빌드
+        run: npm run build
+      - name: 시험
+        run: npm test

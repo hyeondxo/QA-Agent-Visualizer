@@ -51,7 +51,7 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<Daemon> {
   const file = daemonFile();
   let panel: PanelWindow | undefined;
   try {
-    clearPanelProfiles();
+    await clearPanelProfiles();
     const server = await startServer({
       staticDir: o.staticDir ?? fileURLToPath(new URL('../ui/', import.meta.url)),
       ...(o.holdMs === undefined ? {} : { holdMs: o.holdMs }),

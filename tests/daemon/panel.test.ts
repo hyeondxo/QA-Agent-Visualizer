@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { readdirSync, readFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { homeDir } from '../../src/core/paths.js';
 import { isolateHome, sleep } from './helpers.js';
 import { descendants } from './processes.js';
@@ -49,6 +49,35 @@ describe('패널 창', () => {
     expect(left()).toEqual([]);
   });
 
+  it('임시 프로필을 지우지 못해도 창을 닫을 수 있고, 다음에 데몬이 뜰 때 다시 지운다', async () => {
+    const s = await daemon({ panel: true });
+    await s.agent('panel', {});
+    const left = () => readdirSync(homeDir()).filter((n) => n.startsWith('qav-panel-'));
+    const stuck = join(homeDir(), left()[0]!, 'stuck');
+    mkdirSync(stuck);
+    writeFileSync(join(stuck, 'file'), '');
+    chmodSync(stuck, 0o500);
+    // 지우다 난 오류가 밖으로 나가면 데몬이 죽어 돌던 주행까지 멈춘다
+    const thrown: unknown[] = [];
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const caught = (e: unknown): void => void thrown.push(e);
+    process.prependListener('uncaughtException', caught);
+    try {
+      await s.close();
+      await sleep(100);
+    } finally {
+      process.off('uncaughtException', caught);
+      chmodSync(stuck, 0o700);
+    }
+    expect(thrown).toEqual([]);
+    // 경로를 남기지 않도록 종류만 적는다
+    expect(logged.mock.calls).toEqual([[expect.stringMatching(/^패널의 임시 프로필을 지우지 못함: E[A-Z]+$/)]]);
+    logged.mockRestore();
+    expect(left()).toHaveLength(1);
+    await daemon({ panel: false });
+    expect(left()).toEqual([]);
+  });
+
   // 정식 Chromium은 30초쯤 뒤에 쿠키를 디스크에 적는다. 40초가 걸려 QAV_TEST_SLOW=1일 때만 돈다
   it.runIf(process.env.QAV_TEST_SLOW === '1')('정식 Chromium으로 오래 띄워 둬도 프로필에 열쇠값이 저장되지 않는다', async () => {
     const { d } = await daemon({ panel: true, panelChannel: 'chromium' });
@@ -62,7 +91,7 @@ describe('패널 창', () => {
     expect(stores.length).toBeGreaterThan(0);
     for (const store of stores) expect(execFileSync('sqlite3', ['-readonly', store, 'select count(*) from cookies'], { encoding: 'utf8' }).trim()).toBe('0');
     for (const f of files) expect(readFileSync(join(f.parentPath, f.name)).includes(d.uiToken)).toBe(false);
-  }, 60_000);
+  });
 
   it('데몬이 붙여 주는 머리말로만 상태를 읽고, 열쇠값이 창의 주소와 스크립트, 쿠키, 프로세스 인자, 파일에 없다', async () => {
     const { d, agent } = await daemon({ panel: true });

@@ -1,0 +1,8 @@
+{
+  "name": "qa-agent-visualizer",
+  "description": "QA-Agent-Visualizer의 에이전트 포장",
+  "owner": { "name": "QA-Agent-Visualizer contributors" },
+  "plugins": [
+    { "name": "qav", "source": "./plugin", "description": "qav로 브라우저 QA를 모는 지침" }
+  ]
+}

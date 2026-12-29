@@ -149,21 +149,21 @@ describe('떨어진 데몬', () => {
     onTestFinished(() => void (alive(pid) && process.kill(pid, 'SIGTERM')));
     await ok('status');
     process.kill(pid, 'SIGTERM');
-    await expect.poll(() => alive(pid), { timeout: 10_000 }).toBe(false);
+    await expect.poll(() => alive(pid)).toBe(false);
     expect(readFileSync(join(homeDir(), 'daemon.log'), 'utf8')).toBe('');
     // 데몬을 직접 띄워도 Playwright를 읽기 전에 지운다
     const child = spawn(process.execPath, [resolve('dist/daemon/process.js')], { env: { ...process.env, QAV_HEADLESS: '1' } });
     onTestFinished(() => void child.kill('SIGTERM'));
     let said = '';
     child.stderr.on('data', (d: Buffer) => (said += d.toString()));
-    await expect.poll(async () => (await ok('status')).state, { timeout: 10_000 }).not.toBe('no_daemon');
+    await expect.poll(async () => (await ok('status')).state).not.toBe('no_daemon');
     await ok('start', '--name', '연습', '--hosts', '127.0.0.1', '--profile', 'demo').catch(() => {}); // 앞의 주행이 되살아나 있으면 거절된다
     const exited = once(child, 'exit');
     child.kill('SIGTERM');
     await exited;
     expect(said).not.toMatch(/pw:|[0-9a-f]{64}/);
     expect(existsSync(elsewhere)).toBe(false);
-  }, 60_000);
+  });
 
   it('start를 한꺼번에 불러도 데몬과 주행은 하나다', async () => {
     const { qav } = shell();
@@ -174,8 +174,8 @@ describe('떨어진 데몬', () => {
     expect(readdirSync(join(homeDir(), 'runs'))).toHaveLength(1);
     expect(readFileSync(join(homeDir(), 'daemon.log'), 'utf8')).toMatch(/^(띄우지 못함: 이미 도는 데몬이 있습니다\n)*$/);
     process.kill(pid, 'SIGTERM');
-    await expect.poll(() => alive(pid), { timeout: 10_000 }).toBe(false);
-  }, 60_000);
+    await expect.poll(() => alive(pid)).toBe(false);
+  });
 
   it('start가 띄우고, 명령이 끝나도 돌고, 열쇠값을 남기지 않고, stop-daemon에 브라우저까지 정리한다', async () => {
     const { ok, qav } = shell();
@@ -196,15 +196,15 @@ describe('떨어진 데몬', () => {
     const terminal = Object.assign(new PassThrough(), { isTTY: true });
     expect(await main(['stop-daemon'], { out: (s) => said.push(s), err: (s) => said.push(s), stdin: terminal })).toBe(0);
     expect(said).toEqual(['{"stopped":true}']);
-    await expect.poll(() => [info.pid, ...children.map((p) => p.pid)].filter(alive), { timeout: 10_000 }).toEqual([]);
+    await expect.poll(() => [info.pid, ...children.map((p) => p.pid)].filter(alive)).toEqual([]);
     expect(readdirSync(homeDir())).not.toContain('daemon.json');
     expect(await ok('status')).toEqual({ state: 'no_daemon' });
     // 꺼진 뒤에도 report는 데몬을 다시 띄워 답한다
     expect(await ok('report')).toMatchObject({ name: '연습' });
     const again = JSON.parse(readFileSync(join(homeDir(), 'daemon.json'), 'utf8')) as DaemonInfo;
     process.kill(again.pid, 'SIGTERM');
-    await expect.poll(() => alive(again.pid), { timeout: 10_000 }).toBe(false);
-  }, 60_000);
+    await expect.poll(() => alive(again.pid)).toBe(false);
+  });
 });
 
 it('demo는 연습용 사이트를 띄우고 신호를 받으면 끝난다', async () => {

@@ -1,4 +1,6 @@
 import type { AgentErrorCode } from '../daemon/errors.js';
+import { REPLIES } from './replies.js';
+import type { ReplyFields } from './replies.js';
 
 export interface Option {
   /** 도움말에 보일 값의 이름 */
@@ -145,10 +147,17 @@ export function usage(c: Command): string {
   return ['qav', c.name, ...(c.argument ? [`<${c.argument}>`] : []), ...options].join(' ');
 }
 
+const replyLines = (fields: ReplyFields, indent: string): string[] =>
+  Object.entries(fields).flatMap(([name, f]) => [
+    `${indent}${name}: ${f.summary}`,
+    ...Object.entries(f.values ?? {}).map(([value, meaning]) => `${indent}  "${value}": ${meaning}`),
+    ...replyLines(f.fields ?? {}, `${indent}  `),
+  ]);
+
 export function helpText(only?: Command): string {
   const describe = (c: Command): string =>
     [`  ${usage(c)}`, `      ${c.summary}`, ...(only ? Object.entries(c.options ?? {}).map(([name, o]) => `      --${name}: ${o.summary}`) : [])].join('\n');
-  if (only) return describe(only);
+  if (only) return [describe(only), ...(Object.hasOwn(REPLIES, only.name) ? ['      답의 속성', ...replyLines(REPLIES[only.name as keyof typeof REPLIES], '        ')] : [])].join('\n');
   return [
     'QA 에이전트의 브라우저 주행을 사람이 함께 보고 멈출 수 있게 하는 도구',
     '',
@@ -158,7 +167,7 @@ export function helpText(only?: Command): string {
     '사람이 터미널에서 쓰는 명령',
     ...HUMAN_COMMANDS.map(describe),
     '',
-    '  qav <명령> --help 로 옵션의 뜻을, qav --version 으로 판을 본다.',
+    '  qav <명령> --help 로 옵션의 뜻과 답의 속성을, qav --version 으로 판을 본다.',
     '',
     '실패하면 종료 코드 2와 {"code","message"}를 표준 오류로 낸다. code의 뜻',
     ...Object.entries(ERROR_CODES).map(([code, meaning]) => `  ${code}: ${meaning}`),

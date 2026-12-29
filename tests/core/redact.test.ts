@@ -234,7 +234,7 @@ describe('가장 나쁜 입력에서도 2초를 넘지 않는다', () => {
     // 잘게 나뉜 글도 모두 합쳐 한 번으로 센다
     const pieces = Array.from({ length: 100 }, (_, i) => text.slice(i * 10_000, (i + 1) * 10_000));
     within(() => r.deep(pieces));
-  }, 30_000); // 재는 것은 CPU 시간이다. 컴퓨터가 바빠 오래 걸린 것으로 실패하지 않게 한다
+  }); // 재는 것은 CPU 시간이다
 
   it('흔한 비밀값은 백만 자에서도 거절하지 않고 가린다', () => {
     const r = redactorWith({ pw: 'S3cret!x', card: '4111111111111111', long: 'k9Zp'.repeat(4) });

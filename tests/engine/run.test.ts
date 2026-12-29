@@ -68,7 +68,7 @@ describe('멈춤, 일시중지, 재개가 진짜 브라우저에서 듣는다', 
     await vi.waitFor(() => expect(performed).toHaveBeenCalled(), { interval: 1 });
     run.stop();
     await acting;
-    await expect.poll(() => engine.visibleText(), { timeout: 4000 }).toContain('준비됨');
+    await expect.poll(() => engine.visibleText()).toContain('준비됨');
     await sleep(100);
     expect(await engine.visibleText()).not.toContain('눌림');
     expect(last()).toMatchObject({ status: 'blocked', blockedReason: 'stopped' });
