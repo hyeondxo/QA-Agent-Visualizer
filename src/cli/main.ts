@@ -13,6 +13,7 @@ import { helpText } from './commands.js';
 import { askHidden } from './prompt.js';
 
 export { AGENT_COMMANDS, ERROR_CODES, HUMAN_COMMANDS } from './commands.js';
+export { REPLIES } from './replies.js';
 
 /** 에이전트의 도구가 명령 하나를 2분쯤에 끊으므로 그보다 짧게 기다린다 */
 const DEFAULT_WAIT_S = 100;
@@ -25,7 +26,7 @@ export interface CliIo {
   stdin: NodeJS.ReadableStream & { isTTY?: boolean };
   /** 시험에서 바꿔 끼우는 것 */
   secrets?: SecretStore;
-  spawnDaemon?: () => Promise<void> | void;
+  spawnDaemon?: (found: AbortSignal) => Promise<void> | void;
 }
 
 type Run = (p: Parsed, io: CliIo) => Promise<object>;
@@ -61,7 +62,8 @@ function readPlan(file: string): unknown {
   }
 }
 
-function actionRequest(p: Parsed): ActionRequest {
+/** 명령에 적은 것을 데몬에 보낼 모양으로 바꾼다. 지침의 시험도 부른다 */
+export function actionRequest(p: Parsed): ActionRequest {
   const step = p.get('step');
   const unplanned = p.get('unplanned');
   if ((step === undefined) === (unplanned === undefined)) throw new CliError('usage', '--step과 --unplanned 가운데 하나만 적어야 합니다');

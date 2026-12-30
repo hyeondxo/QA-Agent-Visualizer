@@ -23,6 +23,7 @@ const MESSAGES = {
   bad_value: '이 칸에 넣을 수 없는 값입니다',
   focus_moved: '입력하는 도중에 초점이 다른 곳으로 옮겨 가 그만뒀습니다',
   no_tab: '그 번호의 탭이 없습니다',
+  outside: '대상 주소 목록 밖의 화면이라 하지 않았습니다',
   navigation: '주소로 이동하지 못했습니다',
   timeout: '브라우저가 정해진 시간 안에 답하지 않았습니다',
   no_browser: 'Chromium이 설치되어 있지 않습니다. 터미널에서 다음을 그대로 실행해 주세요:',

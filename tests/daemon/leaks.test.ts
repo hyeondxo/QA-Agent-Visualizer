@@ -187,6 +187,23 @@ describe('주행 설정', () => {
     expect(() => new RunController({ ...options(), ownPorts: ownPorts as never })).toThrow(/ownPorts/);
   });
 
+  it('노션 주소는 https 주소의 모양만 받고, 주행을 연 뒤에는 바뀌지 않는다', async () => {
+    for (const notionUrl of ['http://notes.example/p', 'notes.example/p', 'file:///etc/hosts', 'https://', 'https://notes', 'https://u:p@notes.example/p', 'https://notes.example/가 나', ' https://notes.example/p', 'https://notes.example/p\u200b', 'https:\\\\notes.example/p']) {
+      expect(() => setup(0, { notionUrl }), notionUrl).toThrow(/notionUrl/);
+    }
+    const notionUrl = 'https://www.notion.so/팀/Report-1?v=2';
+    const given = { notionUrl };
+    const { run } = setup(0, given);
+    given.notionUrl = 'https://evil.example/p';
+    expect(() => run.submitPlan({ ...plan, notionUrl: 'https://evil.example/p' })).toThrow();
+    (run.view().config as { notionUrl?: string }).notionUrl = 'https://evil.example/p';
+    run.approve(run.submitPlan(plan).revision);
+    run.agentDone('https://evil.example/p');
+    run.finalize();
+    expect(run.view().config.notionUrl).toBe(notionUrl);
+    expect((await run.report()).notionUrl).toBe(notionUrl);
+  });
+
   it('올릴 폴더가 뿌리, 홈, 홈을 품는 폴더이면 거절한다', () => {
     for (const uploadDir of ['/', homedir(), dirname(homedir())]) expect(() => setup(0, { uploadDir })).toThrow(/uploadDir/);
   });

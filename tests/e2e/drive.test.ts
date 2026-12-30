@@ -2,63 +2,20 @@ import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { startDemo } from '../../demo/server.js';
 import { homeDir, runDir } from '../../src/core/paths.js';
-import { MemorySecretStore } from '../../src/core/secrets.js';
 import type { PlanCase } from '../../src/core/types.js';
 import { alive } from '../../src/daemon/info.js';
 import type { DaemonInfo } from '../../src/daemon/info.js';
-import { PlaywrightEngine } from '../../src/engine/playwright.js';
 import { counts } from '../../src/ui/labels.js';
-import { isolateHome, sleep, tempDir } from '../daemon/helpers.js';
+import { isolateHome, sleep } from '../daemon/helpers.js';
 import { daemon } from '../daemon/server-helpers.js';
 import { press, shows, simple, table } from '../ui/helpers.js';
 import { shell } from './shell.js';
+import { PASSWORD, world } from './world.js';
 
 /** 진짜 데몬, 보이지 않는 진짜 Chromium, 연습용 사이트로 돈다. 에이전트는 qav 명령으로, 사람은 화면의 버튼으로 한다 */
 isolateHome();
-const PASSWORD = 'made-up-pass-1';
 const text = (value: string): PlanCase['expectations'][number] => ({ text: value, verify: 'program', how: { kind: 'text', value } });
-
-async function world() {
-  const demo = await startDemo();
-  onTestFinished(() => demo.close());
-  const secrets = new MemorySecretStore();
-  secrets.set('demo-password', PASSWORD, ['127.0.0.1']);
-  const engineFor = () => new PlaywrightEngine();
-  const s = await daemon({ engineFor, secrets, panel: true, holdMs: 1000 });
-  const sh = shell();
-  await sh.ok('start', '--name', '연습용 사이트', '--hosts', '127.0.0.1', '--profile', 'demo', '--account', 'demo@example.test');
-  const page = s.d.panel!.page()!;
-  page.context().setDefaultTimeout(5000);
-  await page.setViewportSize({ width: 400, height: 900 });
-  const submit = async (cases: PlanCase[]): Promise<void> => {
-    const file = join(tempDir(), 'plan.json');
-    writeFileSync(file, JSON.stringify({ title: '연습용 사이트', cases }));
-    await sh.ok('plan', 'submit', file);
-  };
-  const approve = async (cases: PlanCase[]): Promise<void> => {
-    await submit(cases);
-    await press(page, '승인');
-    expect(await sh.ok('plan', 'wait', '--timeout', '5')).toEqual({ status: 'approved' });
-  };
-  const ref = async (role: string, name: string): Promise<string> => {
-    const { elements } = (await sh.ok('snapshot')) as { elements: { ref: string; role: string; name: string }[] };
-    const found = elements.find((e) => e.role === role && e.name === name);
-    expect(found, `${role} ${name}: ${JSON.stringify(elements)}`).toBeDefined();
-    return found!.ref;
-  };
-  const args = (kind: string, caseId: string, step: number, say: string, ...rest: string[]) => ['act', kind, '--case', caseId, '--step', String(step), '--say', say, ...rest];
-  const act = (kind: string, caseId: string, step: number, say: string, ...rest: string[]) => sh.ok(...args(kind, caseId, step, say, ...rest));
-  const go = (path: string, caseId = '1') => act('goto', caseId, 1, '화면을 엽니다', '--url', `${demo.appUrl}/${path}`);
-  const record = async (): Promise<Page> => {
-    await press(page, '전체 기록 열기');
-    await expect.poll(() => s.d.panel!.recordPage()?.url()).toContain('/record.html');
-    return s.d.panel!.recordPage()!;
-  };
-  const view = async () => (await s.ui('state')).body;
-  return { ...s, ...sh, demo, page, submit, approve, ref, args, act, go, record, view, secrets, engineFor };
-}
 
 it('계획 제출부터 패널의 승인, 케이스 셋(통과·실패·판단 대기), 기록 화면의 판단, 마무리, 보고서까지 이어지고 비밀값은 어디에도 없다', async () => {
   const w = await world();
@@ -134,7 +91,7 @@ it('계획 제출부터 패널의 승인, 케이스 셋(통과·실패·판단 �
   for (const f of files) seen.push(f, readFileSync(join(runDir(report.runId), f), 'latin1'));
   for (const s of seen) expect(s.includes(PASSWORD)).toBe(false);
   expect(seen.join('')).toContain('‹demo-password›');
-}, 60_000);
+});
 
 it('README의 5분 안내에 적힌 계획서와 명령이 그대로 된다', async () => {
   const w = await world();
@@ -176,7 +133,7 @@ describe('멈춤과 일시중지', () => {
     expect(w.demo.hits()).toBe(at);
     await shows(w.page, '멈췄습니다');
     expect(readFileSync((await w.ok('report')).report, 'utf8')).toContain('**중단됨**');
-  }, 30_000);
+  });
 });
 
 describe('화면의 여러 모습', () => {
@@ -188,7 +145,7 @@ describe('화면의 여러 모습', () => {
     expect(Date.now() - from).toBeGreaterThan(1400);
     expect((await w.ok('snapshot')).truncated).toBeUndefined();
     expect(await w.ok('check', '--case', '1', '--expect', '1')).toMatchObject({ verdict: 'pass' });
-  }, 30_000);
+  });
 
   it('확인 창은 기본으로 닫고, --on-dialog accept면 수락하고, 둘 다 화면에 글로 보인다', async () => {
     const w = await world();
@@ -199,7 +156,7 @@ describe('화면의 여러 모습', () => {
     expect(await w.act('click', '1', 2, '지우고 수락합니다', '--ref', await w.ref('button', '메모 지우기'), '--on-dialog', 'accept')).toMatchObject({ dialogs: [{ handled: 'accepted' }] });
     await shows(w.page, '확인 창을 수락함');
     expect(await w.ok('check', '--case', '1', '--expect', '1')).toMatchObject({ verdict: 'pass' });
-  }, 30_000);
+  });
 
   it('목록 밖 주소로는 갈 수 없고, 화면에 이동을 막은 것으로 보인다', async () => {
     const w = await world();
@@ -208,7 +165,7 @@ describe('화면의 여러 모습', () => {
     expect((await w.qav(...w.args('goto', '1', 1, '바깥으로', '--url', outside))).body).toMatchObject({ code: 'host' });
     await shows(w.page, '대상 주소 목록 밖');
     expect(w.demo.hits()).toBe(0);
-  }, 30_000);
+  });
 
   it('계획서를 고쳐 다시 승인받으면 앞선 실패가 화면에 남는다', async () => {
     const w = await world();
@@ -220,7 +177,7 @@ describe('화면의 여러 모습', () => {
     await press(w.page, '승인');
     await shows(w.page, '앞선 계획에서의 실패 1건');
     expect((await w.view()).cases[0].result).toBe('waiting');
-  }, 30_000);
+  });
 });
 
 it('사람 확인 화면에서 사람 차례를 청하면, 계속 뒤에 주행이 이어지고 그 구간의 스크린샷이 없다', async () => {
@@ -242,7 +199,7 @@ it('사람 확인 화면에서 사람 차례를 청하면, 계속 뒤에 주행�
   expect(await w.ok('check', '--case', '1', '--expect', '1')).toMatchObject({ verdict: 'pass' });
   const record = await w.record();
   await shows(record, /사람 차례: \d\d:\d\d:\d\d~\d\d:\d\d:\d\d 계속/);
-}, 30_000);
+});
 
 it('plan wait, human, done을 도중에 죽이고 다시 불러도 사람의 답을 잃지 않는다', async () => {
   const w = await world();
@@ -263,7 +220,7 @@ it('plan wait, human, done을 도중에 죽이고 다시 불러도 사람의 답
   const record = await w.record();
   await press(record, '마무리');
   expect(await w.ok('done', '--note', '여기까지')).toMatchObject({ status: 'finalized', report: expect.stringMatching(/report\.md$/) });
-}, 30_000);
+});
 
 describe('다시 띄우기', () => {
   it('데몬을 닫았다 다시 띄워도 지난 주행이 전체 기록 화면에 그대로 보인다', async () => {
@@ -287,7 +244,7 @@ describe('다시 띄우기', () => {
     await expect.poll(() => again.d.panel!.recordPage()?.url()).toContain('/record.html');
     expect(await rows(again.d.panel!.recordPage()!)).toEqual(before);
     expect(before.join()).toContain('환영합니다');
-  }, 30_000);
+  });
 
   it('죽은 데몬이 남긴 잠금 파일과 데몬 정보가 있어도 start가 된다', async () => {
     const { ok } = shell();
@@ -298,6 +255,6 @@ describe('다시 띄우기', () => {
     onTestFinished(() => void (alive(pid) && process.kill(pid, 'SIGTERM')));
     expect(await ok('status')).toMatchObject({ state: 'active' });
     process.kill(pid, 'SIGTERM');
-    await expect.poll(() => alive(pid), { timeout: 10_000 }).toBe(false);
-  }, 30_000);
+    await expect.poll(() => alive(pid)).toBe(false);
+  });
 });

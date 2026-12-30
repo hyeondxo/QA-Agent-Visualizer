@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
-import type { Page } from 'playwright';
+import type { Page, Request } from 'playwright';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventLog } from '../../src/core/events.js';
 import { profileDir, runDir } from '../../src/core/paths.js';
@@ -78,11 +78,6 @@ const last = () => run.view().cases[0]!.actions.at(-1)!;
 const result = () => run.view().cases[0]!.result;
 const value = (selector = 'input'): Promise<string> => page().locator(selector).inputValue();
 /** 엔진이 입력을 시작할 때까지 기다린다 */
-const performing = () => {
-  const spy = vi.spyOn(engine, 'perform');
-  return () => expect.poll(() => spy.mock.calls.length).toBeGreaterThan(0);
-};
-
 describe('비밀값은 http(s) 주소의 등록한 사이트에만 들어간다', () => {
   it('사이트가 연 about:blank 창의 칸에는 넣지 않는다', async () => {
     await show(`<button onclick="const w = window.open('about:blank'); w.document.body.innerHTML = '<input type=password aria-label=가짜>'">열기</button>`);
@@ -112,12 +107,14 @@ describe('비밀값은 http(s) 주소의 등록한 사이트에만 들어간다'
 describe('일시중지 중에는 입력이 나가지 않는다', () => {
   it('늦게 켜지는 버튼을 기다리는 사이에 일시중지하면, 재개한 뒤에 누른다', async () => {
     await show('<button disabled onclick="document.title += \'눌림\'">늦음</button>');
-    const started = performing();
+    const performed = vi.spyOn(engine, 'perform');
     const acting = act({ kind: 'click', ref: (await find('button')).ref });
-    await started();
+    await expect.poll(() => performed.mock.calls.length).toBe(1);
+    const held = vi.spyOn(performed.mock.calls[0]![1], 'resumed');
     run.pause();
     await page().evaluate(() => { document.querySelector('button')!.disabled = false; });
-    await sleep(500);
+    await expect.poll(() => held.mock.calls.length, { timeout: 10_000 }).toBe(1); // 준비를 마치고 관문에 붙잡혔다
+    await sleep(100);
     expect(await page().title()).toBe('');
     // 재개하기 전에 다시 꺼지면, 준비됐는지부터 다시 본다
     await page().evaluate(() => { document.querySelector('button')!.disabled = true; });
@@ -199,6 +196,62 @@ describe('끊긴 이동', () => {
   });
 });
 
+describe('컴퓨터가 바빠 이동이 늦게 나타나도, 나타난 뒤에 답한다', () => {
+  /** 고른 사건을 ms만큼 늦게 알린다 */
+  const delay = (source: object, ms: number, which: (event: string, value: unknown) => boolean): void => {
+    const emitter = source as { emit(event: string, value: unknown): boolean };
+    const emit = emitter.emit.bind(emitter);
+    emitter.emit = (event, value) => (which(event, value) ? (setTimeout(() => emit(event, value), ms), true) : emit(event, value));
+  };
+  /** 화면이 청한 이동의 요청이 300ms 뒤에야 도구에 닿는다 */
+  const slowRequests = async (path: string): Promise<void> => {
+    delay(page(), 300, (event, request) => event === 'request' && (request as Request).url().endsWith(path));
+  };
+
+  /** 엔진이 다 했다고 답한 순간의 주소. 그 뒤의 스크린샷도 이동을 기다려, 액션의 답만 보면 알 수 없다 */
+  const arrived = (): Promise<string> => new Promise((resolve) => {
+    const perform = engine.perform.bind(engine);
+    vi.spyOn(engine, 'perform').mockImplementation(async (...args) => {
+      const result = await perform(...args);
+      resolve(engine.currentUrl());
+      return result;
+    });
+  });
+
+  it.each([['링크', '<a href="/late">가기</a>'], ['스크립트', '<button onclick="location.href = \'/late\'">가기</button>'], ['양식', '<form action="/late"><button>가기</button></form>']])('%s', async (_name, html) => {
+    pages['/late'] = (_req, res) => void setTimeout(() => res.setHeader('content-type', 'text/html; charset=utf-8').end('<h1>늦은 화면</h1>'), 500);
+    await show(html);
+    const { ref } = (await run.snapshot()).elements[0]!;
+    await slowRequests(html.includes('form') ? '/late?' : '/late');
+    const at = arrived();
+    expect((await act({ kind: 'click', ref })).ok).toBe(true);
+    expect(await at).toMatch(/\/late\??$/);
+  });
+
+  it('새 탭', async () => {
+    pages['/late'] = (_req, res) => void res.setHeader('content-type', 'text/html; charset=utf-8').end('<h1>늦은 화면</h1>');
+    await show('<form method="post" action="/late" target="_blank"><button>열기</button></form>');
+    delay(page().context(), 400, (event) => event === 'page');
+    const { ref } = await find('button');
+    const at = arrived();
+    await act({ kind: 'click', ref });
+    expect(await at).toMatch(/\/late$/);
+  });
+
+  it('화면이 시계를 멈춰 놓았거나, 청한 이동을 스스로 거두어도 오래 붙잡히지 않는다', async () => {
+    await show('<button>보통</button><button onclick="window.setTimeout = () => 0">시계</button><a href="mailto:a@b.test">편지</a><a href="#here">자리</a>');
+    const spent: number[] = [];
+    for (const e of (await run.snapshot()).elements) {
+      const from = performance.now();
+      await act({ kind: 'click', ref: e.ref });
+      spent.push(performance.now() - from);
+    }
+    const [usual, ...others] = spent as [number, ...number[]];
+    expect(others).toHaveLength(3);
+    for (const ms of others) expect(ms - usual).toBeLessThan(2500); // 끝까지 기다렸으면 3초가 더 걸린다
+  });
+});
+
 describe('반만 온 화면에서 끊김', () => {
   it.each(['click', 'goto'] as const)('%s로 간 화면을 다 받기 전에 끊기면 끊긴 액션으로 남는다', async (kind) => {
     pages['/half'] = (_req, res) => {
@@ -228,6 +281,18 @@ describe('POST로 연 새 창', () => {
     expect(seen.tabs).toHaveLength(1);
     expect(seen.url).toBe(`${base}/`);
     expect(JSON.stringify(seen)).not.toContain('바깥 화면');
+  });
+
+  it('컴퓨터가 바빠 탭이 늦게 닫혀도, 닫힌 뒤에 답한다', async () => {
+    pages['/post'] = (_req, res) => void res.writeHead(302, { location: `${outside.url}/z` }).end();
+    await show(form);
+    const { ref } = await find('button');
+    page().context().prependListener('page', (opened) => {
+      const close = opened.close.bind(opened);
+      opened.close = () => sleep(500).then(() => close());
+    });
+    await expect(act({ kind: 'click', ref })).rejects.toEqual(code('host'));
+    expect((await run.snapshot()).tabs).toHaveLength(1);
   });
 
   it('목록 안이면 그대로 열린다', async () => {

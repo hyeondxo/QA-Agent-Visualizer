@@ -2,7 +2,7 @@ import type { ActionView, CaseChange, CaseView, PendingPlan, UiState } from '../
 import type { Phase, PlanCase } from '../core/types.js';
 import { post, stop } from './api.js';
 import type { State } from './api.js';
-import { changed, compare } from './diff.js';
+import { changed, compare, fewerPrograms, renumbered } from './diff.js';
 import { button, draft, el, fold, lines, long, memo } from './dom.js';
 import type { Section } from './dom.js';
 import { counts, failureText, OMITTED, PHASE, STOPPED, tally, undecided, verifyText } from './labels.js';
@@ -36,6 +36,7 @@ function changesBox(plan: PendingPlan, cases: CaseView[]): HTMLElement {
   const { changes, affectedFailures, affectedInterrupted } = plan;
   return el('section', { class: 'changes', 'aria-label': '앞의 계획과 달라진 것' },
     el('h2', {}, '앞의 계획과 달라진 것'),
+    ...fewerPrograms(cases, plan.cases),
     affectedFailures.length > 0 && el('div', { class: 'lost-failures' },
       el('h3', {}, `승인하면 케이스의 결과에서 빠지는 실패 ${affectedFailures.length}건`),
       el('ul', {}, ...affectedFailures.map((f, i) => el('li', {}, tags([{ text: LOST[f.effect], tone: 'fail' }]), long(`affected-${i}`, failureText(f))))),
@@ -46,7 +47,7 @@ function changesBox(plan: PendingPlan, cases: CaseView[]): HTMLElement {
     changes.length > 0 && el('div', {},
       el('h3', {}, `달라진 케이스 ${changes.length}개`),
       el('ul', {}, ...changes.map((c, i) => changed(`change-${i}`, c.effect,
-        cases.find((x) => x.id === c.caseId), plan.cases.find((x) => x.id === c.caseId), NOTE[c.effect])))),
+        cases.find((x) => x.id === c.caseId), plan.cases.find((x) => x.id === c.caseId), NOTE[c.effect], renumbered(c.caseId, cases, plan.cases))))),
     changes.length === 0 && el('p', {}, '케이스는 앞의 계획과 같습니다.'));
 }
 
@@ -57,6 +58,7 @@ function swappedBox(before: PendingPlan, plan: PendingPlan): HTMLElement {
     el('h2', {}, '방금 화면에 있던 계획서와 달라진 것'),
     before.title !== plan.title && line('새 제목', long('swapped-title', plan.title)),
     before.title !== plan.title && line('앞의 제목', long('swapped-old-title', before.title)),
+    ...fewerPrograms(before.cases, plan.cases),
     changes.length > 0 ? el('ul', {}, ...changes) : el('p', {}, '케이스는 방금 화면에 있던 것과 같습니다.'));
 }
 
@@ -69,12 +71,13 @@ const planCase = (c: PlanCase, i: number): HTMLElement => el('li', { class: 'pla
   el('ol', {}, ...c.expectations.map((x, n) => el('li', {}, long(`expect-${i}-${n}`, x.text), el('p', { class: 'how' }, long(`how-${i}-${n}`, verifyText(x)))))));
 
 function scope(view: UiState): HTMLElement {
-  const { hosts, uploadDir, accounts, profile } = view.config;
+  const { hosts, uploadDir, accounts, profile, notionUrl } = view.config;
   const list = (items: string[]): HTMLElement => el('ul', { class: 'plain' }, ...items.map((t, i) => el('li', {}, long(`${t.slice(0, 20)}-${i}`, t))));
   return el('section', { class: 'scope', 'aria-label': '승인하는 범위' },
     el('h2', {}, '승인하는 범위'),
     el('p', { class: 'name' }, '갈 수 있는 대상 주소'), list(hosts),
     line('올릴 파일의 폴더', uploadDir === undefined ? '없음. 파일을 올릴 수 없습니다' : long('upload', uploadDir)),
+    line('보고서를 적을 노션 페이지', notionUrl === undefined ? '없음. 노션에 적지 않습니다' : long('notion', notionUrl)),
     line('브라우저 프로필', long('profile', profile)),
     el('p', { class: 'hint' }, '이 이름의 프로필로 전에 로그인한 적이 있으면 로그인된 채로 시작합니다.'),
     line('계정', accounts.length ? long('accounts', accounts.join(', ')) : '적지 않음'),

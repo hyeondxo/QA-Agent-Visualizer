@@ -19,8 +19,14 @@ interface Tab {
 }
 
 const SETTLE_MS = 100;
+/** 화면이 방금 한 입력을 다 처리했다고 답하기를 기다리는 시간 */
+const ANSWER_MS = 3_000;
 const MAX_SETTLE_MS = 10_000;
+/** 화면이 이동을 청한 뒤, 그 요청이나 새 탭이 나타나기를 기다리는 시간. 화면이 스스로 거둔 이동은 나타나지 않는다 */
+const ASKED_EXPIRES_MS = 3_000;
 const PARK_EXPIRES_MS = 10_000;
+/** 지금 줄 서 있는 일이 끝난 뒤에 답한다. 화면이 시계를 바꿔 놓았을 수 있어 setTimeout은 쓰지 않는다 */
+const LATER = 'new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); })';
 const BLANK = { status: 200, contentType: 'text/html', body: '' };
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -37,8 +43,12 @@ export class NavigationGuard {
   private waiting: { url: string; blocked: boolean; posted: boolean; at: number }[] = [];
   /** 지금까지 새 화면에 닿거나 새 탭이 열린 횟수 */
   arrivals = 0;
+  /** 화면이 청했지만 아직 요청이나 새 탭으로 나타나지 않은 이동. 값은 청한 시각 */
+  private readonly asked = new Map<Page, number>();
   /** 창에서 도는 이동 */
   private readonly navigating = new Map<object, Page>();
+  /** 막은 탭을 치우는 일. 끝나기 전에 답하면 막은 탭이 에이전트에게 보인다 */
+  private readonly removing = new Set<Promise<unknown>>();
 
   constructor(
     private readonly context: BrowserContext,
@@ -51,12 +61,24 @@ export class NavigationGuard {
     await Promise.all(this.context.pages().map((page) => this.watch(page).attached));
   }
 
-  /** 방금 한 입력으로 생긴 이동이 새 화면에 닿거나 막히기를 기다린다. 그 전에 signal이 와서 끝을 모르면 false */
-  async settle(signal: AbortSignal): Promise<boolean> {
-    const until = Date.now() + MAX_SETTLE_MS;
+  /**
+   * page에 방금 한 입력으로 생긴 이동이 새 화면에 닿거나 막히기를 기다린다. 그 전에 signal이 와서 끝을 모르면 false.
+   * 컴퓨터가 바쁘면 이동이 늦게 나타난다. 화면은 이동을 청한 것을 알린 뒤에 물음에 답하므로, 답을 받으면 청한 이동이 있는지 안다.
+   */
+  async settle(signal: AbortSignal, page: Page): Promise<boolean> {
+    const at = Date.now();
+    const until = at + MAX_SETTLE_MS;
+    let answered = false;
+    void this.answer(page).finally(() => (answered = true));
     await sleep(SETTLE_MS);
+    while (!answered && !this.moving() && !signal.aborted && Date.now() - at < ANSWER_MS) await sleep(10);
     while (this.moving() && !signal.aborted && Date.now() < until) await sleep(20);
     return !(signal.aborted && this.moving());
+  }
+
+  /** 화면이 앞의 입력과, 그 입력이 뒤로 미룬 일까지 마치고 답하기를 기다린다 */
+  private async answer(page: Page): Promise<void> {
+    await this.tabs.get(page)?.session?.send('Runtime.evaluate', { expression: LATER, awaitPromise: true }).catch(() => {});
   }
 
   /** 그만둔 이동과 받다 만 화면이 남아 다음 명령을 붙잡거나 뒤늦게 닿지 않게 한다 */
@@ -67,11 +89,12 @@ export class NavigationGuard {
   private moving(): boolean {
     this.waiting = this.waiting.filter((w) => Date.now() - w.at < PARK_EXPIRES_MS);
     for (const [key, page] of this.navigating) if (page.isClosed()) this.navigating.delete(key);
-    return this.waiting.length > 0 || this.navigating.size > 0;
+    for (const [page, at] of this.asked) if (page.isClosed() || Date.now() - at > ASKED_EXPIRES_MS) this.asked.delete(page);
+    return this.asked.size > 0 || this.waiting.length > 0 || this.navigating.size > 0 || this.removing.size > 0;
   }
 
   /** 창이 열어도 되는 주소인지. 브라우저가 스스로 띄우는 빈 화면과 오류 화면은 된다 */
-  private windowAllowed(url: string): boolean {
+  windowAllowed(url: string): boolean {
     if (/^(about|chrome-error):/.test(url)) return true;
     return hostAllowed(url.replace(/^blob:/, ''), this.o.hosts, this.o.denyPorts);
   }
@@ -97,6 +120,7 @@ export class NavigationGuard {
     if (blocked) this.o.onBlocked(url);
     if (!page) {
       const posted = !blocked && request.method() !== 'GET';
+      this.asked.clear();
       this.waiting.push({ url: withoutHash(url), blocked, posted, at: Date.now() });
       return posted ? route.continue() : route.fulfill(BLANK); // 보낸 것은 다시 읽게 할 수 없다. 탭이 나타나면 도착한 주소를 본다
     }
@@ -109,6 +133,7 @@ export class NavigationGuard {
   }
 
   private async onPage(page: Page): Promise<void> {
+    this.asked.clear(); // 어느 탭이 연 것인지는 가리지 않는다. 여기서부터는 새 탭을 본다
     const url = withoutHash(page.url());
     // 보낸 것은 리다이렉트로 이미 다른 주소에 닿아 있을 수 있다
     const first = this.waiting.find((w) => w.url === url) ?? this.waiting.find((w) => w.posted);
@@ -136,9 +161,13 @@ export class NavigationGuard {
   private escaped(page: Page, tab: Tab): boolean {
     if (page.isClosed() || this.windowAllowed(page.url() || 'about:blank')) return false;
     this.o.onBlocked(page.url());
-    if (tab.first === 'loading') void page.close().catch(() => {});
-    else void page.goto('about:blank').catch(() => {});
+    this.remove(tab.first === 'loading' ? page.close() : page.goto('about:blank'));
     return true;
+  }
+
+  private remove(work: Promise<unknown>): void {
+    const removing = work.catch(() => {}).finally(() => this.removing.delete(removing));
+    this.removing.add(removing);
   }
 
   private async reload(page: Page, tab: Tab): Promise<void> {
@@ -154,13 +183,16 @@ export class NavigationGuard {
     const tab: Tab = { ready: false, attached: Promise.resolve() };
     this.tabs.set(page, tab);
     page.on('request', (r) => {
-      if (r.isNavigationRequest() && r.frame() === page.mainFrame()) this.navigating.set(r, page);
+      if (!r.isNavigationRequest() || r.frame() !== page.mainFrame()) return;
+      this.asked.delete(page);
+      this.navigating.set(r, page);
     });
     page.on('requestfailed', (r) => void this.navigating.delete(r));
     page.on('requestfinished', (r) => void this.navigating.delete(r));
     page.on('framenavigated', (frame) => {
       if (frame !== page.mainFrame()) return;
       this.arrivals++;
+      this.asked.delete(page);
       for (const [key, owner] of this.navigating) if (owner === page) this.navigating.delete(key);
       if (this.escaped(page, tab)) return;
       if (tab.first === 'blank') {
@@ -179,14 +211,19 @@ export class NavigationGuard {
     tab.session = session;
     // 창의 번호가 곧 맨 위 틀의 번호다. 화면 쪽에 묻는 명령은 이동하는 도중에 답이 오지 않아, 이동을 붙잡은 채 기다리면 서로 멈춘다
     const { targetInfo: { targetId: mainFrame } } = await session.send('Target.getTargetInfo');
+    session.on('Page.frameRequestedNavigation', ({ frameId, url }) => {
+      if (frameId === mainFrame && /^https?:/i.test(url)) this.asked.set(page, Date.now());
+    });
+    session.on('Page.windowOpen', () => void this.asked.set(page, Date.now()));
     session.on('Fetch.requestPaused', ({ requestId, frameId, resourceType, request: { url } }) => {
       const top = resourceType === 'Document' && frameId === mainFrame;
       const blocked = top ? !this.windowAllowed(url) : usesPort(url, this.o.denyPorts);
       if (!blocked) return void session.send('Fetch.continueRequest', { requestId }).catch(() => {});
       this.o.onBlocked(url);
       session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }).catch(() => {});
-      if (top && tab.first === 'loading') void page.close().catch(() => {}); // 새 탭이 한 번도 화면을 띄우지 못했다
+      if (top && tab.first === 'loading') this.remove(page.close()); // 새 탭이 한 번도 화면을 띄우지 못했다
     });
+    session.send('Page.enable').catch(() => {}); // 화면 쪽의 명령이라 답을 기다리지 않는다
     await session.send('Fetch.enable', {
       patterns: [{ urlPattern: '*', resourceType: 'Document' }, ...this.o.denyPorts.map((port) => ({ urlPattern: `*:${port}/*` }))],
     });

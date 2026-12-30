@@ -1,0 +1,7 @@
+version: 2
+updates:
+  # SHA로 고정한 액션은 챙기지 않으면 낡는다. npm 의존성은 자동으로 올리지 않는다
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

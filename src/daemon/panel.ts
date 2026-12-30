@@ -1,5 +1,7 @@
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import type { BrowserContext, Page } from 'playwright';
 import { homeDir } from '../core/paths.js';
@@ -9,11 +11,27 @@ const WIDTH = 400;
 const PROFILE_PREFIX = 'qav-panel-';
 
 /** 앞의 데몬이 갑자기 죽어 남은 패널의 임시 프로필을 지운다. 데몬 잠금을 쥔 뒤에만 부른다 */
-export function clearPanelProfiles(): void {
-  for (const name of readdirSync(homeDir())) if (name.startsWith(PROFILE_PREFIX)) remove(join(homeDir(), name));
+export async function clearPanelProfiles(): Promise<void> {
+  await Promise.all(readdirSync(homeDir()).filter((name) => name.startsWith(PROFILE_PREFIX)).map((name) => remove(join(homeDir(), name))));
 }
 
-const remove = (dir: string): void => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+/**
+ * 닫히는 브라우저가 아직 파일을 쓰고 있을 수 있다. 다 지운 뒤에 폴더째 다시 만들기도 하므로 잠깐 뒤에 한 번 더 본다.
+ * 끝내 지우지 못해도 던지지 않고 종류만 로그에 남긴다. 다음에 데몬이 뜰 때 다시 지운다
+ */
+async function remove(dir: string): Promise<void> {
+  try {
+    for (let i = 0; i < 5; i++) {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      await sleep(100);
+      if (!existsSync(dir)) return;
+    }
+    console.error('패널의 임시 프로필을 지우지 못함: 다시 생김');
+  } catch (e) {
+    const { code, name } = e as NodeJS.ErrnoException;
+    console.error(`패널의 임시 프로필을 지우지 못함: ${code ?? name}`);
+  }
+}
 
 /**
  * 사람이 보는 패널 창. 대상 브라우저와 프로필이 다른 따로 된 브라우저다.
@@ -24,6 +42,8 @@ export class PanelWindow {
   private panel: Page | undefined;
   private record: Page | undefined;
   private opening: Promise<void> | undefined;
+  /** 닫힌 창의 프로필을 지우는 일 */
+  private removing: Promise<void> | undefined;
 
   constructor(private readonly o: { port: number; uiToken: string; headless?: boolean; channel?: string }) {}
 
@@ -34,6 +54,7 @@ export class PanelWindow {
 
   async close(): Promise<void> {
     await this.context?.close().catch(() => {});
+    await this.removing;
   }
 
   /** 전체 기록 창. 패널과 같은 브라우저에 열어, 데몬이 붙이는 머리말을 함께 쓴다. 지난 주행을 보던 창이면 지금 주행으로 돌린다 */
@@ -71,14 +92,14 @@ export class PanelWindow {
       viewport: null,
       chromiumSandbox: true,
       args: [`--app=${url}`, `--window-size=${WIDTH},900`],
-    }).catch((e) => {
-      remove(profile);
+    }).catch(async (e) => {
+      await remove(profile);
       throw e;
     });
     this.context = context;
     context.on('close', () => {
       if (this.context === context) this.context = undefined;
-      remove(profile);
+      this.removing = remove(profile);
     });
     // 이 창은 데몬하고만 이야기한다. 스크립트로도 다른 곳에 가거나 요청을 보낼 수 없다
     await context.route('**/*', async (route) => {

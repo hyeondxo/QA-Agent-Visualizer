@@ -289,7 +289,7 @@ export class RunController {
       let pausedAt: number | undefined;
       const resumed = async (): Promise<void> => {
         pausedAt = Date.now();
-        await this.gate.whilePaused(signal);
+        await this.going(signal);
         pausedMs += Date.now() - pausedAt;
         pausedAt = undefined;
         ready();
@@ -299,11 +299,11 @@ export class RunController {
       let result: PerformResult = {};
       let blockedBefore = this.blockedCount;
       try {
-        await this.gate.whilePaused(signal);
+        await this.going(signal);
         ready();
         const { dwellMs, engine } = this.o;
         await bounded(engine.point(request.ref ?? null, flat(this.book.safeText(request.say)), dwellMs, signal), { ms: dwellMs + POINT_MS, signal, graceMs: GRACE_MS });
-        await this.gate.whilePaused(signal); // 보여 주는 틈에 일시중지했으면 입력하지 않고 기다린다
+        await this.going(signal); // 보여 주는 틈에 일시중지했으면 입력하지 않고 기다린다
         ready();
         if (secret) this.shooter.mask(request.ref!);
         const target = request.kind === 'upload' ? { ...request, file: uploadPath(request.file!, this.config.uploadDir) } : request;
@@ -337,6 +337,7 @@ export class RunController {
           denied = this.gate.abortReason();
         }
         if (denied) throw block(denied, this.gate.deniedMessage(denied), detail);
+        if (e instanceof EngineError && e.kind === 'outside') throw block('host', told.error);
         if (!inputSent && e instanceof StaleRefError) throw block('stale', told.error);
         if (!inputSent && e instanceof EngineError && isMistake(e.kind)) throw block(e.kind, told.error, detail);
         failure = told;
@@ -632,8 +633,17 @@ export class RunController {
     }
   }
 
+  /** 일시중지가 풀리기를 기다린다. 기다리는 사이에 비밀값이 새로 등록됐으면, 상태를 보기 전에 쉬어 가며 다시 가려 멈춤이 밀리지 않게 한다 */
+  private async going(signal: AbortSignal): Promise<void> {
+    do {
+      await this.gate.whilePaused(signal);
+      await this.warm();
+    } while (!this.halted && !signal.aborted && this.phase === 'paused'); // 다시 가리는 사이에 또 일시중지했다
+  }
+
   /** 일시중지가 풀리기를 기다린다. 그 사이에 사람의 화면이 끊겼으면 이어 가지 않는다 */
   private async resumed(signal: AbortSignal): Promise<void> {
+    await this.going(signal);
     await this.gate.resumed(signal);
     this.assertVisible();
   }

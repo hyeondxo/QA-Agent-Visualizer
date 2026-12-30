@@ -1,7 +1,7 @@
 import type { Page } from 'playwright';
-import { beforeEach, describe, expect, it } from 'vitest';
-import { EngineError, StaleRefError, StoppedError } from '../../src/engine/engine.js';
-import { stopAt, useEngine } from './helpers.js';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EngineError, PausedError, StaleRefError, StoppedError } from '../../src/engine/engine.js';
+import { startOutside, stopAt, useEngine } from './helpers.js';
 
 const { s, perform, open, find } = useEngine();
 const active = (): Page => (s.engine as unknown as { active(): Page }).active();
@@ -86,6 +86,19 @@ describe('입력', () => {
     expect(s.engine.currentUrl()).toMatch(/settings\.html/);
   });
 
+  it('목록 밖의 주소에 있는 탭으로는 옮겨 가지 않는다', async () => {
+    const outside = await startOutside();
+    const context = active().context();
+    const [stray] = await Promise.all([context.waitForEvent('page'), active().evaluate(() => void open('about:blank'))]);
+    // 막지 못한 길로 밖에 나가 있는 탭을 흉내 낸다
+    vi.spyOn(stray, 'url').mockReturnValue(`${outside.url}/x`);
+    await perform({ kind: 'tab', tabIndex: 0 });
+    await expect(perform({ kind: 'tab', tabIndex: 1 })).rejects.toEqual(kind('outside'));
+    expect(s.engine.currentUrl()).toMatch(/settings\.html/);
+    await stray.close();
+    outside.close();
+  });
+
   it('select는 보이는 이름이나 값으로 고른다', async () => {
     await perform({ kind: 'select', ref: (await find('combobox', '결제 주기')).ref, text: '매년' });
     expect((await find('combobox', '결제 주기')).value).toBe('매년');
@@ -141,7 +154,7 @@ describe('늦게 준비되는 요소', () => {
     setTimeout(() => abort.abort(), 100);
     await expect(working).rejects.toThrow(StoppedError);
     expect(await text()).not.toContain('준비됨'); // 준비되기를 기다리지 않고 끝났다
-    await expect.poll(text, { timeout: 4000 }).toContain('준비됨');
+    await expect.poll(text).toContain('준비됨');
     expect(gate.count()).toBe(0);
     expect(await text()).not.toContain('눌림');
     expect((await find('textbox', '늦은 칸')).value).toBe('');
@@ -164,6 +177,111 @@ describe('올리기', () => {
     await perform({ kind: 'upload', ref: (await find(role, name)).ref, file: '메모.txt' }, { file });
     await expect.poll(text).toContain('첫 줄: 첫 줄 내용');
     expect(await text()).toContain('올린 파일: 메모.txt');
+  });
+
+  // 켜자마자 누르면 브라우저가 창의 신호를 가끔 잃어, 올리기가 까닭 없이 실패한다
+  it('파일 고르는 창은 누르기 전에 먼저 가로채 두고, 일시중지한 동안과 끝난 뒤에는 놓아준다', async () => {
+    const listening = (): number => (active() as unknown as { listenerCount(event: string): number }).listenerCount('filechooser');
+    const seen: [string, number][] = [];
+    let paused = false;
+    await perform({ kind: 'upload', ref: (await find('button', '파일 고르기')).ref, file: '메모.txt' }, {
+      file,
+      beforeInput: () => {
+        seen.push(['누르기 전', listening()]);
+        if (paused) return;
+        paused = true;
+        throw new PausedError('일시중지');
+      },
+      resumed: async () => void seen.push(['일시중지', listening()]),
+    });
+    expect(seen.slice(0, 3)).toEqual([['누르기 전', 1], ['일시중지', 0], ['누르기 전', 1]]);
+    expect(listening()).toBe(0);
+    await expect.poll(text).toContain('첫 줄: 첫 줄 내용');
+  });
+
+  it('고르는 창을 기다리는 사이에 멈추면, 할 수 없는 액션이 아니라 멈춘 것으로 끝난다', async () => {
+    await edit('<button onclick="document.title = \'눌림\'">늦음</button>');
+    const abort = new AbortController();
+    const working = perform({ kind: 'upload', ref: (await find('button', '늦음')).ref, file: 'x' }, { file, signal: abort.signal });
+    await Promise.all([expect(working).rejects.toThrow(StoppedError), expect.poll(() => active().title(), { interval: 10 }).toBe('눌림').then(() => abort.abort())]);
+  });
+
+  it('목록 밖의 틀이 연 고르는 창에는 파일을 넘기지 않는다', async () => {
+    const outside = await startOutside();
+    await edit(`<button>파일</button><iframe src="${outside.url}/x"></iframe>`);
+    await expect.poll(text).toContain('바깥 화면');
+    await active().frames()[1]!.evaluate(() => {
+      document.body.innerHTML = '<input type="file">';
+      const input = document.querySelector('input')!;
+      input.onchange = () => void (document.title = input.files![0]!.name);
+      onmessage = () => input.click();
+    });
+    // 누르면 바깥 틀이 제 파일 칸을 연다
+    await active().evaluate(() => { document.querySelector('button')!.onclick = () => (document.querySelector('iframe')!.contentWindow!.focus(), frames[0]!.postMessage(0, '*')); });
+    await expect(perform({ kind: 'upload', ref: (await find('button', '파일')).ref, file: 'x' }, { file })).rejects.toEqual(kind('outside'));
+    expect(await active().frames()[1]!.title()).toBe('');
+    outside.close();
+  });
+
+  describe('주소가 없는 틀', () => {
+    const FIELD = '<input type="file" aria-label="안쪽 칸">';
+    const inner = (html: string) => `const f = document.createElement('iframe'); document.body.append(f); f.contentDocument.body.innerHTML = ${JSON.stringify(html)}`;
+    const holding = (): Promise<string[]> => Promise.all(active().frames().slice(1).map((f) => f.evaluate(() => [...document.querySelectorAll('input')].map((i) => i.files?.[0]?.name ?? '빈 칸').join())));
+    const upload = async (role: string, name: string) => perform({ kind: 'upload', ref: (await find(role, name)).ref, file: 'x' }, { file });
+    const outsideFrames = async (count: number): Promise<() => void> => {
+      const outside = await startOutside();
+      await edit(`<button>파일</button>${`<iframe src="${outside.url}/x"></iframe>`.repeat(count)}`);
+      await expect.poll(async () => (await text()).split('바깥 화면').length - 1).toBe(count);
+      return outside.close;
+    };
+
+    it.each(['about:blank', 'about:srcdoc'])('목록 밖의 틀이 그 안에 만든 %s의 칸에는 올리지 않는다', async (kindOf) => {
+      const close = await outsideFrames(1);
+      await active().frames()[1]!.evaluate(kindOf === 'about:blank' ? inner(FIELD) : `document.body.innerHTML = ${JSON.stringify(`<iframe srcdoc='${FIELD}'></iframe>`)}`);
+      await expect.poll(async () => (await s.engine.snapshot()).elements.some((e) => e.name === '안쪽 칸')).toBe(true);
+      expect(active().frames()[2]!.url()).toBe(kindOf);
+      await expect(upload('file', '안쪽 칸')).rejects.toEqual(kind('outside'));
+      expect(await holding()).toEqual(['', '빈 칸']);
+      close();
+    });
+
+    it('목록 밖의 틀 안의 빈 틀이 연 고르는 창에도 넘기지 않는다', async () => {
+      const close = await outsideFrames(1);
+      await active().frames()[1]!.evaluate(`${inner(FIELD)}; onmessage = () => { f.contentWindow.focus(); f.contentDocument.querySelector('input').click(); }`);
+      await active().evaluate(() => { document.querySelector('button')!.onclick = () => (document.querySelector('iframe')!.contentWindow!.focus(), frames[0]!.postMessage(0, '*')); });
+      await expect(upload('button', '파일')).rejects.toEqual(kind('outside'));
+      expect(await holding()).toEqual(['', '빈 칸']);
+      close();
+    });
+
+    // 부모는 허용된 화면이지만 안은 목록 밖의 사이트가 그린다
+    it('목록 밖의 틀이 스스로 빈 화면으로 옮겨 가도 올리지 않는다', async () => {
+      const close = await outsideFrames(2);
+      await active().frames()[1]!.evaluate(() => void setTimeout(() => (location.href = 'about:blank')));
+      await expect.poll(() => active().frames()[1]!.url()).toBe('about:blank');
+      await active().frames()[2]!.evaluate((html) => { (parent.frames[0] as Window).document.body.innerHTML = html; }, FIELD);
+      await expect(upload('file', '안쪽 칸')).rejects.toEqual(kind('outside'));
+      expect(await holding()).toEqual(['빈 칸', '']);
+      close();
+    });
+
+    it.each([
+      ['about:blank', inner(FIELD)],
+      ['빈 틀 안의 빈 틀', `${inner('<iframe></iframe>')}; f.contentDocument.querySelector('iframe').contentDocument.body.innerHTML = ${JSON.stringify(FIELD)}`],
+      ['about:srcdoc', `document.body.innerHTML = ${JSON.stringify(`<iframe srcdoc='${FIELD}'></iframe>`)}`],
+    ])('허용된 사이트가 스스로 만든 틀의 칸에는 올린다: %s', async (_name, script) => {
+      await edit('');
+      await active().evaluate(script);
+      await expect.poll(async () => (await s.engine.snapshot()).elements.some((e) => e.name === '안쪽 칸')).toBe(true);
+      await upload('file', '안쪽 칸');
+      expect((await holding()).at(-1)).toBe('메모.txt');
+    });
+
+    it('창 전체가 빈 화면이면 누가 그렸는지 알 수 없어 올리지 않는다', async () => {
+      await active().goto('about:blank');
+      await edit(FIELD);
+      await expect(upload('file', '안쪽 칸')).rejects.toEqual(kind('outside'));
+    });
   });
 
   it('파일과 관계없는 버튼이면 정해진 오류로 답한다', async () => {

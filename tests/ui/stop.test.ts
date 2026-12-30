@@ -94,7 +94,7 @@ describe('멈춤은 언제나 눌린다', () => {
     await stops('에이전트가 다 돌았습니다');
     await press(page, '멈춤');
     await expect.poll(phase).toBe('stopped');
-  }, 20_000);
+  });
 
   it('이유가 긴 확인을 많이 해도 상태를 계속 보낸다', async () => {
     const { page, approve, check, ui, phase, secrets } = await open();
@@ -105,7 +105,7 @@ describe('멈춤은 언제나 눌린다', () => {
     await shows(page, '방금 한 것');
     await press(page, '멈춤');
     await expect.poll(phase).toBe('stopped');
-  }, 20_000);
+  });
 
   it('데몬이 살아 있지만 신호가 없으면 알리고, 멈춤만 켜 둔다', async () => {
     const { ui, approve } = await open();
@@ -120,7 +120,7 @@ describe('멈춤은 언제나 눌린다', () => {
     await button(page, '멈춤').click();
     await expect.poll(stops).toBe(1);
     await shows(page, '전용 브라우저의 창을 닫으면');
-  }, 20_000);
+  });
 
   it('신호가 이어지는 동안에는 응답이 없다고 하지 않는다', async () => {
     const { page, approve } = await open({ beatMs: 100 });

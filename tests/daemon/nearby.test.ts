@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { closestLine } from '../../src/daemon/trim.js';
+import { cpuTimer } from '../core/cpu.js';
 import { approved, isolateHome, recorded, SECRET } from './helpers.js';
 
 isolateHome();
@@ -15,9 +16,9 @@ describe('찾는 글과 비슷한 줄', () => {
 
   it('긴 화면에서도 바로 끝난다', () => {
     const text = Array.from({ length: 50_000 }, (_, i) => `줄 ${i} ${'가'.repeat(15)}`).join('\n');
-    const from = performance.now();
+    const spent = cpuTimer();
     closestLine('가'.repeat(4000), text);
-    expect(performance.now() - from).toBeLessThan(1000);
+    expect(spent()).toBeLessThan(1000);
   });
 });
 
