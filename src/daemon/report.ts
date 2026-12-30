@@ -6,6 +6,7 @@ import type { Phase, StopReason } from '../core/types.js';
 import { buildReport } from '../report/build.js';
 import type { Report } from '../report/build.js';
 import { STRUCTURAL } from './recorder.js';
+import { shownView } from './spacing.js';
 
 export interface ReportInfo {
   runId: string;
@@ -79,7 +80,7 @@ export class Reporter {
     const { redactor, dir } = this.o;
     const view = this.o.view();
     await redactor.warm(view, STRUCTURAL);
-    const report = await buildReport(redactor.deep(view, STRUCTURAL, { remember: true }), redactor, dir);
+    const report = await buildReport(shownView(view, redactor), redactor, dir);
     if (this.key() !== key) return; // 만드는 사이에 바뀌었으므로 다시 만든다
     writeFileSync(`${this.file}.new`, report.markdown, { mode: 0o600 });
     renameSync(`${this.file}.new`, this.file);

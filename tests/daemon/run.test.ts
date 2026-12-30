@@ -282,7 +282,7 @@ describe('확인', () => {
   it('human 기대 결과에 판정을 주면 bad_request, 판정 없이 부르면 장면만 남는다', async () => {
     const { run } = approved();
     await expect(run.check('1', 2, { verdict: 'pass', reason: '좋음' })).rejects.toEqual(code('bad_request'));
-    expect(await run.check('1', 2)).toEqual({ scene: true });
+    expect(await run.check('1', 2)).toEqual({ scene: true, page: { width: 1200, height: 900 } });
     const x = run.view().cases[0]!.expectations[2]!;
     expect(x.verdict).toBeUndefined();
     expect(shots()).toEqual([x.screenshot]);

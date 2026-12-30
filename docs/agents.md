@@ -105,6 +105,7 @@ claude plugin update qav@qa-agent-visualizer
       "Bash(qav snapshot *)",
       "Bash(qav act *)",
       "Bash(qav check *)",
+      "Bash(qav flag *)",
       "Bash(qav case end *)",
       "Bash(qav human *)",
       "Bash(qav done *)",
@@ -163,7 +164,7 @@ codex plugin add qav@qa-agent-visualizer
 
 ```python
 prefix_rule(
-    pattern = ["qav", ["start", "plan", "snapshot", "act", "check", "human", "done", "status", "report"]],
+    pattern = ["qav", ["start", "plan", "snapshot", "act", "check", "flag", "human", "done", "status", "report"]],
     decision = "allow",
     justification = "QA 주행 도구의 에이전트용 명령",
     match = ["qav snapshot", "qav act click --case 1 --step 1 --say x --ref e1"],

@@ -68,6 +68,20 @@ export interface Shot {
   screenshotSkipped?: 'secret_visible' | 'failed';
 }
 
+/** 사람이 판단할 장면. 되도록 창 밖까지 페이지의 크기만큼 담는다 */
+export interface SceneShot extends Shot {
+  /** 페이지의 크기(CSS 픽셀) */
+  page?: { width: number; height: number };
+  /**
+   * 그림에 다 들지 않은 것으로 아는 것. 없어도 다 들었다는 뜻은 아니다. page_size는 너무 커서, capture_failed는 전체를 찍지 못해서 보이는 부분만 담은 것이고,
+   * inner_scroll과 small_scroll은 안에서 따로 스크롤하는 큰 칸이나 작은 칸이 있는 것이다
+   */
+  clipped?: 'page_size' | 'capture_failed' | 'inner_scroll' | 'small_scroll';
+}
+
+/** 프로그램이 견줄 수 없었던 까닭. frame은 답하지 않는 틀이 있음, loading은 화면을 아직 다 받지 못함, withheld는 비밀번호나 카드 칸의 값임 */
+export type Unseen = 'frame' | 'loading' | 'withheld';
+
 /** 액션이 막히거나 끊긴 까닭 */
 export type BlockReason = 'stopped' | 'host' | 'not_approved' | 'stale' | 'cancelled' | 'secret_site' | 'no_view' | ActionMistake;
 
@@ -88,15 +102,18 @@ export type RunEventBody =
   | ({ type: 'action_done'; actionId: string; ok: boolean; error?: string; detail?: string; timedOut?: true; valueMatched?: false; url: string } & Shot) // error는 에이전트도 보는 정해진 문구, detail은 가린 원문, valueMatched는 칸에 든 값이 넣은 글과 다름
   | { type: 'action_blocked'; actionId: string; reason: BlockReason; inputSent?: true; detail?: string } // inputSent는 입력의 결과로 생긴 이동이 막힌 것
   | { type: 'action_interrupted'; actionId: string; reason: BlockReason; detail?: string } // 입력이 나가던 도중에 끊김
-  | ({ type: 'check_done'; caseId: string; index: number; verdict: Verdict; judge: Judge; actual?: string; reason?: string } & Shot)
-  | ({ type: 'scene_captured'; caseId: string; index: number } & Shot)
+  | ({ type: 'check_done'; caseId: string; index: number; verdict: Verdict; judge: Judge; actual?: string; gaps?: number[]; reason?: string; textClipped?: true } & Shot) // gaps는 붙은 글 actual에서 화면에 떨어져 보이는 자리, textClipped는 맞은 글이 화면에서 줄임표로 잘려 보인 것
+  | { type: 'check_unverified'; caseId: string; index: number; reason?: string; cause?: Unseen } // 판정이 아니다. reason이면 에이전트가 미확인으로 남긴 것이고, cause면 프로그램이 견줄 수 없었던 것이다
+  | ({ type: 'scene_captured'; caseId: string; index: number } & SceneShot)
+  | { type: 'step_read'; caseId: string; step: number; truncated?: true } // 에이전트가 이 줄을 화면을 읽는 것으로 했다고 남김
+  | { type: 'screen_flagged'; caseId: string; text: string; url: string; frame?: string; typed?: true } // 화면에 에이전트에게 하는 지시처럼 보이는 글이 있다고 에이전트가 알림. 따랐는지는 알 수 없다. typed는 도구가 옮긴 것이 아니라 에이전트가 적은 글
   | { type: 'navigation_blocked'; url: string }
   | { type: 'dialog_handled'; dialog: DialogNotice }
   | { type: 'dialogs_omitted' } // 상한을 넘어, 이 뒤의 대화 상자는 기록하지 않음
   | { type: 'engine_failed'; during: 'snapshot' | 'check'; error: string; detail?: string; caseId?: string; index?: number } // 확인이었으면 어느 기대 결과인지
   | { type: 'screen_truncated' } // 앞의 액션 뒤의 화면을 다 읽지 못함
   | { type: 'case_ended'; caseId: string }
-  | { type: 'human_requested'; ask: string }
+  | { type: 'human_requested'; ask: string; caseId?: string; step?: number } // 계획 줄을 사람이 하는 것이면 그 줄
   | { type: 'human_done'; outcome: 'done' | 'cannot'; url: string }
   | { type: 'paused' }
   | { type: 'resumed' }

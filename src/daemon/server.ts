@@ -10,7 +10,7 @@ import { agentAllowed, newToken, trustedOrigin, uiAllowed } from './auth.js';
 import { AgentError, bad } from './errors.js';
 import type { RunHost } from './host.js';
 import { hasRun } from './past.js';
-import type { HumanAnswer, RunController } from './run.js';
+import type { HumanAnswer, RunController, StepOf } from './run.js';
 
 /** 오래 기다리는 호출은 이만큼마다 "아직"이라고 답하고, 부른 쪽이 다시 부른다 */
 const HOLD_MS = 25_000;
@@ -37,6 +37,9 @@ type Body = Record<string, unknown>;
 type FieldType = 'string' | 'number' | 'object' | 'any';
 /** 이름 뒤에 ?가 붙으면 없어도 된다 */
 type Shape = Record<string, FieldType>;
+/** 계획의 어느 줄을 하는 것인지 */
+const STEP: Shape = { 'caseId?': 'string', 'step?': 'number' };
+const stepOf = (b: Body): StepOf => ({ caseId: b.caseId as string | undefined, step: b.step as number | undefined });
 type Handler = (body: Body, signal: AbortSignal) => unknown;
 interface Route {
   shape?: Shape;
@@ -133,22 +136,26 @@ export async function startServer(o: ServerOptions): Promise<Server> {
         return answer.status === 'timeout' ? { status: 'waiting' } : answer;
       },
     },
-    'POST snapshot': { shape: {}, run: (_b, signal) => run().snapshot({ signal }) },
+    'POST snapshot': { shape: STEP, run: (b, signal) => run().snapshot({ ...stepOf(b), signal }) },
     'POST act': { shape: { request: 'object' }, run: (b, signal) => run().act(b.request as ActionRequest, { signal }) },
     'POST check': {
       shape: { caseId: 'string', index: 'number', 'verdict?': 'string', 'reason?': 'string' },
       run: (b, signal) => {
         const given = b.verdict !== undefined || b.reason !== undefined;
-        return run().check(b.caseId as string, b.index as number, given ? { verdict: b.verdict as Verdict, reason: b.reason as string } : undefined, { signal });
+        return run().check(b.caseId as string, b.index as number, given ? { verdict: b.verdict as Verdict | 'unchecked', reason: b.reason as string } : undefined, { signal });
       },
     },
-    'POST case-end': { shape: { caseId: 'string' }, run: async (b, signal) => (await run().endCase(b.caseId as string, { signal }), { ended: true }) },
+    'POST case-end': { shape: { caseId: 'string' }, run: async (b, signal) => ({ ended: true, ...(await run().endCase(b.caseId as string, { signal })) }) },
+    'POST flag': {
+      shape: { caseId: 'string', 'ref?': 'string', 'text?': 'string' },
+      run: (b, signal) => run().flag(b.caseId as string, { ref: b.ref as string | undefined, text: b.text as string | undefined }, { signal }),
+    },
     'POST human': {
-      shape: { ask: 'string', 'timeoutMs?': 'number' },
+      shape: { ask: 'string', 'timeoutMs?': 'number', ...STEP },
       run: async (b, signal) => {
         const current = run();
         const until = Date.now() + hold(b);
-        if (!(await current.requestHuman(b.ask as string, { signal, timeoutMs: hold(b) }))) return { status: 'waiting' };
+        if (!(await current.requestHuman(b.ask as string, { ...stepOf(b), signal, timeoutMs: hold(b) }))) return { status: 'waiting' };
         return current.waitHuman(Math.max(0, until - Date.now()), { signal });
       },
       // 끊긴 명령에 준 답을 전한 것으로 치면 사람의 답이 사라진다

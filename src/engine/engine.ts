@@ -1,4 +1,4 @@
-import type { ActionRequest, DialogNotice, ProgramCheck } from '../core/types.js';
+import type { ActionRequest, DialogNotice, ProgramCheck, SceneShot, Unseen } from '../core/types.js';
 
 export { EngineError, PausedError, StaleRefError, StoppedError } from './errors.js';
 
@@ -69,6 +69,19 @@ export interface CheckResult {
   actual: string;
   /** 찾는 글이 없을 때, 가리지 않은 화면의 글 전체. 부른 쪽이 가린 뒤에 비슷한 줄을 고른다 */
   text?: string;
+  /** 읽으면 붙어 있지만 화면에서는 떨어져 보이는 글을 띄운 actual. 다르지 않으면 없다. actual에서는 가려질 것이 여기서는 갈라져 있을 수 있다 */
+  spaced?: string;
+  /** 맞은 글이 어디에서도 온전히 보이지 않고 줄임표로 잘려 있음 */
+  clipped?: true;
+  /** 견줄 수 없어 맞는지 틀리는지 말할 수 없음. ok는 false지만 실패가 아니다. 본 것만으로 이미 어긋났으면 붙이지 않는다 */
+  unseen?: Unseen;
+}
+
+export interface Scene {
+  png: Buffer;
+  /** 페이지의 크기(CSS 픽셀) */
+  page: { width: number; height: number };
+  clipped?: SceneShot['clipped'];
 }
 
 /** 던지는 오류는 StaleRefError, StoppedError, EngineError 가운데 하나다. 브라우저의 원문은 EngineError.detail에만 담는다 */
@@ -94,6 +107,8 @@ export interface BrowserEngine {
   perform(req: ActionRequest, o: PerformOptions): Promise<PerformResult>;
   /** 참이 되기를 잠깐 기다렸다가 답한다 */
   check(c: ProgramCheck, signal?: AbortSignal): Promise<CheckResult>;
+  /** 읽은 글의 한 줄을 화면에서 찾아, 떨어져 보이는 곳을 띄워 돌려준다. 찾지 못했거나 다르지 않으면 없다 */
+  spaced(line: string): Promise<string | undefined>;
   /** 활성 탭의 모든 틀에서 보이는 글. 입력 칸의 값과 이 도구의 표시는 넣지 않는다 */
   visibleText(): Promise<string>;
   /**
@@ -103,6 +118,11 @@ export interface BrowserEngine {
   fieldValues(): Promise<{ ref: string; value: string }[]>;
   /** maskRefs의 요소를 가리고 찍는다. 이미 없어진 번호는 건너뛴다. hideMarks면 이 도구의 커서와 말풍선을 숨기고 찍는다 */
   screenshot(o: { maskRefs: string[]; hideMarks?: boolean }): Promise<Buffer>;
+  /**
+   * 사람이 판단할 장면을 찍는다. 창 밖까지 페이지의 크기만큼 담고, 너무 크거나 다 찍지 못하면 보이는 부분만 담는다. 가리는 것은 screenshot과 같고,
+   * 이 도구의 커서와 말풍선은 언제나 숨긴다. 찍느라 생기는 창 크기 사건은 화면에 알리지 않는다.
+   */
+  scene(o: { maskRefs: string[] }): Promise<Scene>;
   currentUrl(): string;
   close(): Promise<void>;
 }

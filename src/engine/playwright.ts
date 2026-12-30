@@ -1,14 +1,16 @@
+import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
 import type { BrowserContext, Dialog, ElementHandle, Frame, Page } from 'playwright';
 import { hostAllowed } from '../core/hosts.js';
 import type { ActionRequest, ProgramCheck } from '../core/types.js';
-import type { BrowserEngine, CheckResult, LaunchOptions, PerformOptions, PerformResult, SnapElement, Snapshot } from './engine.js';
+import type { BrowserEngine, CheckResult, LaunchOptions, PerformOptions, PerformResult, Scene, SnapElement, Snapshot } from './engine.js';
 import { bounded, engineError, EngineError, StaleRefError, StoppedError } from './errors.js';
 import { NavigationGuard } from './guard.js';
 import { frameAllowed, Input, needsElement, whenAllowed } from './input.js';
 import { drawOverlay, showOverlay } from './overlay.js';
+import { holdResize, setHold } from './hold.js';
 import { inPage, PAGE_ATTRS, PASSWORD_ATTR, REF_ATTR, SECRET_ATTR } from './page-script.js';
-import type { PageRequest, PageResults } from './page-script.js';
+import type { FoundElement, PageRequest, PageResults } from './page-script.js';
 
 const REF = /^(?:f(\d+))?[em]\d+$/;
 const NAVIGATION_MS = 30_000;
@@ -22,8 +24,22 @@ const CHECK_MS = 3_000;
 const MOVE_MS = 300;
 const MAX_ELEMENTS = 3_000;
 const MAX_CHARS = 600_000;
+/** 장면으로 담는 페이지의 한 변(CSS 픽셀)과 넓이(실제 픽셀)의 상한. 더 크면 브라우저가 그림의 아래를 깨뜨리거나 메모리를 너무 쓴다 */
+const MAX_SIDE = 15_000;
+const MAX_PIXELS = 96_000_000;
+/** 전체를 찍는 데 쓰는 시간. 넘으면 보이는 부분만 찍는다 */
+const WHOLE_MS = 9_000;
+/** 틀 하나가 창 크기 사건을 막거나 다시 받기를 기다리는 시간 */
+const HOLD_MS = 1_000;
+/** 푸는 말이 화면에 닿지 않아도 스스로 풀리는 시간. 전체를 찍는 시간보다 조금 길다 */
+const HOLD_LIMIT_MS = WHOLE_MS + 2_000;
+/** 줄의 모양을 볼 때 살피는 줄의 수 */
+const MAX_LINES = 50;
 /** 언제나 가리는 칸: 비밀값을 넣은 칸, 모양이 바뀐 비밀번호 칸, 카드 칸 */
 const ALWAYS_MASKED = `[${SECRET_ATTR}], [${PASSWORD_ATTR}]:not([type="password"]), [autocomplete*="cc-" i]`;
+
+/** 답하지 않는 틀 때문에 맞는지 틀리는지 말할 수 없음 */
+const NO_ANSWER: CheckResult = { ok: false, actual: '답하지 않는 틀이 있어 확인하지 못함', unseen: 'frame' };
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const squash = (s: string): string => s.replace(/\s+/g, ' ').trim();
@@ -62,6 +78,8 @@ export class PlaywrightEngine implements BrowserEngine {
   private seen: Page[] = [];
   /** 탭마다, 요소 번호의 f1, f2가 가리키는 틀 */
   private readonly frames = new WeakMap<Page, Frame[]>();
+  /** 창 크기 사건을 막고 푸는 신호의 이름. 화면이 맞힐 수 없게 띄울 때마다 새로 짓는다 */
+  private readonly holdEvent = `qav-${randomUUID()}`;
   /** 에이전트가 마지막으로 읽은 탭 */
   private readTab: Page | undefined;
 
@@ -81,6 +99,7 @@ export class PlaywrightEngine implements BrowserEngine {
       })
       .catch((e) => { throw engineError(e); });
     this.context = context;
+    await context.addInitScript(holdResize, this.holdEvent);
     const gone = (): void => {
       if (this.closing) return;
       this.closing = true;
@@ -244,36 +263,63 @@ export class PlaywrightEngine implements BrowserEngine {
     }
     if (c.kind === 'text') {
       const want = squash(c.value);
-      const text = await this.visibleText();
+      const { text, missing } = await this.texts();
       // 줄의 일부만 돌려주면 비밀값이 잘려 가려지지 않으므로 줄째 돌려준다
-      const line = text.split('\n').map(squash).find((l) => l.includes(want));
-      if (line !== undefined) return { ok: true, actual: line.length > 1000 ? c.value : line };
-      return squash(text).includes(want) ? { ok: true, actual: c.value } : { ok: false, actual: '화면에 이 글자가 없음', text };
+      const lines = text.split('\n').map(squash).filter((l) => l.includes(want));
+      if (lines.length === 0 && !squash(text).includes(want)) return missing ? NO_ANSWER : { ok: false, actual: '화면에 이 글자가 없음', text };
+      const actual = lines[0] === undefined || lines[0].length > 1000 ? c.value : lines[0];
+      const { spaced, whole, clipped } = await this.lines([actual, ...new Set(lines.slice(0, MAX_LINES))], want);
+      return { ok: true, actual, ...(spaced === undefined || spaced === squash(actual) ? {} : { spaced }), ...(clipped > 0 && whole === 0 ? { clipped: true as const } : {}) };
     }
     const { frames, missing } = await this.visibleFrames(this.active());
-    if (missing) return { ok: false, actual: '답하지 않는 틀이 있어 확인하지 못함' };
     const looked = await Promise.all(frames.map((f) => this.run(f, { op: 'find', role: c.role, name: c.name })));
     const found = looked.flatMap((l) => l.found);
     const shown = found.filter((x) => x.visible);
-    if (c.state === 'hidden' && shown.length === 0 && looked.some((l) => l.receiving)) return { ok: false, actual: '화면을 아직 다 받지 못해 확인하지 못함' };
-    if (c.state === 'hidden') return shown.length === 0 ? { ok: true, actual: found.length ? 'hidden' : '화면에 없음' } : { ok: false, actual: 'visible' };
+    const seen = this.compare(c.state, found, shown);
+    // 보이지 않는 틀에 같은 요소가 있으면 뒤집힐 답만 보지 못한 것이다. 이미 어긋난 것은 실패다
+    if (missing && (seen.ok || shown.length === 0)) return NO_ANSWER;
+    if (c.state === 'hidden' && seen.ok && looked.some((l) => l.receiving)) return { ok: false, actual: '화면을 아직 다 받지 못해 확인하지 못함', unseen: 'loading' };
+    return seen;
+  }
+
+  private compare(state: string, found: FoundElement[], shown: FoundElement[]): CheckResult {
+    if (state === 'hidden') return shown.length === 0 ? { ok: true, actual: found.length ? 'hidden' : '화면에 없음' } : { ok: false, actual: 'visible' };
     if (shown.length !== 1) return { ok: false, actual: `맞는 요소가 ${shown.length}개` };
     const [el] = shown as [(typeof shown)[number]];
-    if (c.state.startsWith('value=')) {
-      if (el.withheld) return { ok: false, actual: '비밀번호나 카드 칸의 값은 확인하지 않음' };
-      return { ok: el.value === c.state.slice('value='.length), actual: el.value === undefined ? '값이 없는 요소' : `value=${el.value}` };
+    if (state.startsWith('value=')) {
+      if (el.withheld) return { ok: false, actual: '비밀번호나 카드 칸의 값은 확인하지 않음', unseen: 'withheld' };
+      return { ok: el.value === state.slice('value='.length), actual: el.value === undefined ? '값이 없는 요소' : `value=${el.value}` };
     }
     const actual = { visible: 'visible', checked: '', unchecked: '', enabled: '', disabled: '' } as Record<string, string>;
     actual.checked = actual.unchecked = el.checked ? 'checked' : 'unchecked';
     actual.enabled = actual.disabled = el.enabled ? 'enabled' : 'disabled';
-    const state = actual[c.state];
-    return state === undefined ? { ok: false, actual: '모르는 상태' } : { ok: state === c.state, actual: state };
+    const now = actual[state];
+    return now === undefined ? { ok: false, actual: '모르는 상태' } : { ok: now === state, actual: now };
+  }
+
+  async spaced(line: string): Promise<string | undefined> {
+    const { spaced } = await this.lines([line], line);
+    return spaced === squash(line) ? undefined : spaced;
+  }
+
+  /** 읽은 줄이 화면에서 어떻게 보이는지. 보이는 모양을 알리는 데만 쓰므로, 보지 못해도 판정을 바꾸지 않는다 */
+  private async lines(lines: string[], want: string): Promise<PageResults['lines']> {
+    const { frames } = await this.visibleFrames(this.active());
+    const seen = await Promise.all(frames.map((f) => this.run(f, { op: 'lines', lines: [...new Set(lines)], want }).catch(() => undefined)));
+    const known = seen.filter((x) => x !== undefined);
+    const spaced = known.find((x) => x.spaced !== undefined)?.spaced;
+    return { ...(spaced === undefined ? {} : { spaced }), whole: known.reduce((n, x) => n + x.whole, 0), clipped: known.reduce((n, x) => n + x.clipped, 0) };
   }
 
   async visibleText(): Promise<string> {
-    const { frames, missing } = await this.visibleFrames(this.active());
+    const { text, missing } = await this.texts();
     if (missing) throw new EngineError('timeout', '답하지 않는 틀이 있음');
-    return (await Promise.all(frames.map((f) => this.run(f, { op: 'text' })))).join('\n');
+    return text;
+  }
+
+  private async texts(): Promise<{ text: string; missing: boolean }> {
+    const { frames, missing } = await this.visibleFrames(this.active());
+    return { text: (await Promise.all(frames.map((f) => this.run(f, { op: 'text' })))).join('\n'), missing };
   }
 
   async fieldValues(): Promise<{ ref: string; value: string }[]> {
@@ -290,7 +336,41 @@ export class PlaywrightEngine implements BrowserEngine {
     return (await Promise.all(read)).flat();
   }
 
-  async screenshot(o: { maskRefs: string[]; hideMarks?: boolean }): Promise<Buffer> {
+  async scene(o: { maskRefs: string[] }): Promise<Scene> {
+    const main = this.active();
+    const { width, height, area, inner } = await this.run(main.mainFrame(), { op: 'layout' });
+    const { frames } = await this.visibleFrames(main);
+    const nested = await Promise.all(frames.slice(1).map((f) => this.run(f, { op: 'layout', minArea: area / 4 }).catch(() => undefined)));
+    const ratio = await main.evaluate(() => devicePixelRatio).catch((e) => { throw engineError(e); });
+    const fullPage = Math.max(width, height) <= MAX_SIDE && width * height * ratio ** 2 <= MAX_PIXELS;
+    const scrolls = [inner, ...nested.map((x) => x?.inner)];
+    const hidden = scrolls.includes('large') ? 'inner_scroll' : scrolls.includes('small') ? 'small_scroll' : undefined;
+    const size = { width, height };
+    if (fullPage) {
+      const png = await this.wholePage(o.maskRefs).catch((e) => {
+        if (e instanceof EngineError && e.kind === 'closed') throw e;
+        return undefined;
+      });
+      if (png) return { png, page: size, ...(hidden ? { clipped: hidden } : {}) };
+    }
+    const png = await this.screenshot({ ...o, hideMarks: true });
+    return { png, page: size, clipped: fullPage ? 'capture_failed' : 'page_size' };
+  }
+
+  /** 창보다 긴 페이지를 찍으면 브라우저가 resize와 matchMedia의 change를 낸다. 거기에 닫히는 메뉴가 찍기 전에 사라지지 않도록 그동안 화면이 받지 못하게 한다 */
+  private async wholePage(maskRefs: string[]): Promise<Buffer> {
+    const page = this.active();
+    const hold = (on: boolean): Promise<unknown> =>
+      Promise.all(page.frames().map((f) => bounded(f.evaluate(setHold, { event: this.holdEvent, on, limit: HOLD_LIMIT_MS }), { ms: HOLD_MS }).catch(() => {})));
+    await hold(true);
+    try {
+      return await this.screenshot({ maskRefs, hideMarks: true, fullPage: true });
+    } finally {
+      await hold(false);
+    }
+  }
+
+  async screenshot(o: { maskRefs: string[]; hideMarks?: boolean; fullPage?: boolean }): Promise<Buffer> {
     const page = this.active();
     const known = this.frames.get(page) ?? [page.mainFrame()];
     const refs = o.maskRefs.flatMap((ref) => {
@@ -301,7 +381,7 @@ export class PlaywrightEngine implements BrowserEngine {
     const always = page.frames().map((f) => f.locator(ALWAYS_MASKED));
     try {
       if (o.hideMarks) await bounded(page.evaluate(showOverlay, false), { ms: SCRIPT_MS });
-      return await page.screenshot({ mask: [...refs, ...always], maskColor: '#333333', timeout: SCRIPT_MS });
+      return await page.screenshot({ fullPage: o.fullPage ?? false, mask: [...refs, ...always], maskColor: '#333333', timeout: o.fullPage ? WHOLE_MS : SCRIPT_MS });
     } catch (e) {
       throw engineError(e);
     } finally {

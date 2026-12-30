@@ -1,14 +1,14 @@
 import type { CaseView, ExpectationView, RunSummary, UiState } from '../core/state.js';
-import type { Shot, Verdict } from '../core/types.js';
+import type { SceneShot, Shot, Verdict } from '../core/types.js';
 import { pastRun, post, runs } from './api.js';
 import type { State } from './api.js';
 import { button, draft, el, focusOn, fold, lines, long, memo } from './dom.js';
 import type { Child, Section } from './dom.js';
-import { caseTags, clock, engineText, JUDGE, noShotText, OMITTED, passNotes, PHASE, retriedTag, sinceScene, STOPPED, tally, undecided, undoneSteps, verdictTag, verifyText, when } from './labels.js';
+import { caseTags, clock, cutShort, engineText, FLAGS, FLAGS_HINT, JUDGE, noShotText, OMITTED, PARTLY, passNotes, PHASE, PRIOR_UNVERIFIED, readNote, retriedTag, sceneText, sinceScene, STEPS_BY, stepsBy, STOPPED, tally, undecided, UNDONE, undoneSteps, verdictTag, verifyText, when } from './labels.js';
 import { app, follow, message, showProblems, top } from './page.js';
-import { dot, legend, line, priorFailure, row, said, summaryTable, tag, tags } from './rows.js';
+import { dot, flagRow, legend, line, priorFailure, priorUnverified, row, said, summaryTable, tag, tags } from './rows.js';
 import { flat } from './text.js';
-import { splitActions, timeline } from './timeline.js';
+import { splitActions, timeline, turnCase } from './timeline.js';
 
 const past = new URLSearchParams(location.search).get('run');
 const sections = app();
@@ -54,9 +54,15 @@ function picture(s: Shot, what: string): HTMLElement {
   return button([img, el('span', {}, '크게 보기')], () => enlarge(name, what), { key: `shot-${name}`, class: 'shot' });
 }
 
-/** 확인하지 않은 채 남은 기대 결과 */
+/** 확인하지 않은 채 남은 기대 결과. 미확인으로 남긴 것은 까닭과 함께 시간 순서에 보이므로 되풀이하지 않는다 */
 const unverified = (x: ExpectationView, i: number, errors: string[]): HTMLElement => el('li', { class: 'row' }, tags([{ text: '확인하지 않음', tone: 'unchecked' }]),
   el('span', { class: 'what' }, `기대 결과 ${i + 1}. `, long(`left-${i}`, x.text)), line('확인 방법', long(`left-how-${i}`, verifyText(x))), ...errors.map((e) => line('도구 오류', e)));
+
+/** 장면에 얼마나 담겼는지. 크게 빠진 것이 있으면 눈에 띄게 한다 */
+const sceneNote = (s: SceneShot): HTMLElement | undefined => {
+  const text = sceneText(s);
+  return text === undefined ? undefined : el('p', { class: cutShort(s) ? 'warn' : 'hint' }, text);
+};
 
 function judging(c: CaseView, x: ExpectationView, index: number, v: UiState): Section {
   const key = `judge-${c.id}-${index}`;
@@ -75,9 +81,10 @@ function judging(c: CaseView, x: ExpectationView, index: number, v: UiState): Se
       tags([x.verdict ? verdictTag(x.verdict) : { text: '판단 대기', tone: 'human' }, { text: `판정: ${JUDGE.human}`, tone: 'wait' }, retriedTag(x)]),
       el('p', { class: 'what' }, `기대 결과 ${index + 1}. `, long(`${key}-text`, x.text)),
       picture(x, x.text),
+      sceneNote(x),
       x.sceneAt !== undefined && line('찍은 시각', clock(x.sceneAt)),
       since !== undefined && el('p', { class: 'warn' }, `${since}. 지금의 화면은 이 장면과 다를 수 있습니다.`),
-      earlier.length > 0 && fold(`${key}-earlier`, `앞서 찍은 장면 ${earlier.length}개`, () => earlier.map((s) => el('div', {}, line('찍은 시각', clock(s.at)), picture(s, x.text)))),
+      earlier.length > 0 && fold(`${key}-earlier`, `앞서 찍은 장면 ${earlier.length}개`, () => earlier.map((s) => el('div', {}, line('찍은 시각', clock(s.at)), picture(s, x.text), sceneNote(s)))),
       x.reason !== undefined && line('메모', lines(`${key}-reason`, x.reason)),
       history.length > 0 && line('앞의 판단', history.map((a) => `${clock(a.at)} ${verdictTag(a.verdict).text}`).join(', ')),
       editable && missing && el('p', { class: 'warn' }, '이 항목에는 판단할 장면이 없습니다. 전용 브라우저에서 직접 본 것이 아니면 통과로 하지 말아 주세요.'),
@@ -93,16 +100,20 @@ function caseSections(c: CaseView, v: UiState): Section[] {
   const { current, earlier } = splitActions(c);
   const items = timeline(v, current, c.expectations, c.id);
   const undone = undoneSteps(c);
+  const by = (['read', 'human'] as const).map((how) => ({ how, steps: stepsBy(c, how) })).filter(({ steps }) => steps.length > 0);
+  const listed = (name: string, key: string, steps: { step: number; partly?: boolean }[]): HTMLElement =>
+    line(name, ...steps.flatMap(({ step, partly }) => [`${step + 1}. `, long(`${key}-${c.id}-${step}`, c.steps[step]!), partly ? ` (${PARTLY}) ` : ' ']));
   const errorsOf = (i: number): string[] => v.engineFailures.filter((f) => f.caseId === c.id && f.index === i).map(engineText);
-  const left = c.expectations.flatMap((x, i) => (x.verify !== 'human' && !x.verdict ? [{ x, i, errors: errorsOf(i) }] : []));
+  const left = c.expectations.flatMap((x, i) => (x.verify !== 'human' && !x.verdict && !x.unverified ? [{ x, i, errors: errorsOf(i) }] : []));
   const options = { view: v, steps: c.steps, prefix: `case-${c.id}`, shot: picture };
   return [
     {
-      key: `case-${c.id}`, data: [c.title, c.source, c.steps, caseTags(c), undone],
+      key: `case-${c.id}`, data: [c.title, c.source, c.steps, caseTags(c), undone, by],
       build: () => el('section', {}, el('h2', {}, `[${c.id}] `, long(`title-${c.id}`, c.title)), tags(caseTags(c)),
         c.source !== undefined && line('출처', long(`source-${c.id}`, c.source)),
         fold(`steps-${c.id}`, `계획 ${c.steps.length}줄`, () => [el('ol', {}, ...c.steps.map((s, i) => el('li', {}, long(`steps-${c.id}-${i}`, s))))]),
-        undone.length > 0 && line('액션이 없는 계획 줄', ...undone.flatMap((i) => [`${i + 1}. `, long(`undone-${c.id}-${i}`, c.steps[i]!), ' ']))),
+        ...by.map(({ how, steps }) => listed(STEPS_BY[how], how, steps)),
+        undone.length > 0 && listed(UNDONE, 'undone', undone.map((step) => ({ step })))),
     },
     ...(items.length === 0 ? [{ key: `empty-${c.id}`, data: 0, build: () => message('아직 한 일이 없습니다') }] : []),
     ...items.map((item): Section => ({
@@ -122,17 +133,19 @@ function caseSections(c: CaseView, v: UiState): Section[] {
 }
 
 /** 케이스가 아닌 묶음 */
-const GROUPS = { prior: '앞선 계획에서의 실패', removed: '빠진 케이스의 액션', other: '첫 액션 전의 일' } as const;
+const GROUPS = { flags: FLAGS, prior: '앞선 계획에서의 실패', unverified: PRIOR_UNVERIFIED, removed: '빠진 케이스의 액션', other: '첫 액션 전의 일' } as const;
 
 function groups(v: UiState): Partial<Record<keyof typeof GROUPS, () => Child[]>> {
   const early = [
-    ...v.humanTurns.flatMap((t, index) => (t.actionId ? [] : [row({ kind: 'human', at: t.startedAt, key: `early-${index}`, turn: t, index }, { view: v, prefix: 'early' })])),
+    ...v.humanTurns.flatMap((t, index) => (t.actionId || turnCase(v, t) !== undefined ? [] : [row({ kind: 'human', at: t.startedAt, key: `early-${index}`, turn: t, index, planned: false }, { view: v, prefix: 'early' })])),
     ...v.dialogs.filter((d) => !d.actionId && d.turn === undefined).map((d, i) => el('li', { class: 'row' }, tags([{ text: '대화 상자', tone: 'human' }]), lines(`early-dialog-${i}`, d.message))),
     ...v.blockedNavigations.filter((b) => !b.actionId && b.turn === undefined).map((b, i) => el('li', { class: 'row' }, tags([{ text: '막힌 이동', tone: 'unchecked' }]), long(`early-blocked-${i}`, b.url))),
     ...v.engineFailures.filter((f) => !f.actionId && f.caseId === undefined).map((f, i) => row({ kind: 'engine', at: f.at, key: `early-engine-${i}`, failure: f }, { view: v, prefix: 'early' })),
   ];
   return {
+    ...(v.flags.length ? { flags: () => [el('p', { class: 'hint' }, FLAGS_HINT), el('ul', { class: 'rows' }, ...v.flags.map((f, i) => flagRow(f, `flags-${i}`)))] } : {}),
     ...(v.priorFailures.length ? { prior: () => [el('ul', { class: 'rows' }, ...v.priorFailures.map((f, i) => priorFailure(f, `prior-${i}`)))] } : {}),
+    ...(v.priorUnverified.length ? { unverified: () => [el('ul', { class: 'rows' }, ...v.priorUnverified.map((u, i) => priorUnverified(u, `prior-unverified-${i}`)))] } : {}),
     ...(v.removedCases.length ? {
       removed: () => v.removedCases.map((c) => fold(`removed-${c.id}`, `앞선 계획: [${c.id}] ${flat(c.title).slice(0, 200)} (액션 ${c.actions.length}개)`, () => [
         el('ul', { class: 'rows' }, ...timeline(v, c.actions, [], c.id).map((item) => row(item, { view: v, prefix: `removed-${c.id}`, shot: picture }))),
@@ -205,9 +218,9 @@ function render(): void {
     runList(),
     header(v),
     {
-      key: 'cases', data: [v.cases.map((x) => [x.id, x.title, x.result, passNotes(x)]), names, chosen],
+      key: 'cases', data: [v.cases.map((x) => [x.id, x.title, x.result, passNotes(x), readNote(x)]), names, chosen],
       build: () => el('nav', { class: 'cases', 'aria-label': '케이스' }, el('ul', { class: 'plain' },
-        ...v.cases.map((x) => el('li', {}, button([dot(x), el('span', { class: 'case-title' }, `[${x.id}] ${flat(x.title)}`)], choose(`case:${x.id}`), { key: `case:${x.id}`, current: x === c }))),
+        ...v.cases.map((x) => el('li', {}, button([dot(x), el('span', {}, el('span', { class: 'case-title' }, `[${x.id}] ${flat(x.title)}`), readNote(x) && el('span', { class: 'case-note' }, readNote(x)!))], choose(`case:${x.id}`), { key: `case:${x.id}`, current: x === c }))),
         ...names.map((n) => el('li', {}, button(GROUPS[n], choose(n), { key: n, current: n === group }))))),
     },
     ...(c ? caseSections(c, v) : []),

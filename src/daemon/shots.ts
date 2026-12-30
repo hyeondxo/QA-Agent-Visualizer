@@ -1,11 +1,13 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Redactor } from '../core/redact.js';
-import type { Shot } from '../core/types.js';
+import type { SceneShot, Shot } from '../core/types.js';
 import type { BrowserEngine } from '../engine/engine.js';
 import { bounded } from '../engine/errors.js';
 
 const CALL_MS = 15_000;
+/** 전체를 찍다 시간을 넘기면 보이는 부분을 다시 찍을 틈까지 */
+const SCENE_MS = 30_000;
 
 /** 비밀값이 남지 않는 스크린샷을 찍는다 */
 export class Shooter {
@@ -28,18 +30,27 @@ export class Shooter {
   }
 
   /** 스크린샷을 남긴다. 찍지 못하면 까닭을 남기고, 이미 끝난 액션이나 확인의 결과는 바꾸지 않는다 */
-  async capture(name: string, signal: AbortSignal, o: { hideMarks?: boolean } = {}): Promise<Shot> {
+  capture(name: string, signal: AbortSignal, o: { hideMarks?: boolean } = {}): Promise<Shot> {
+    return this.save(name, signal, async (maskRefs) => ({ png: await this.engine.screenshot({ maskRefs, ...o }) }));
+  }
+
+  /** 사람이 판단할 장면을 되도록 페이지의 크기만큼 남긴다. 그림을 남기지 못했으면 크기도 없다 */
+  captureScene(name: string, signal: AbortSignal): Promise<SceneShot> {
+    return this.save(name, signal, (maskRefs) => this.engine.scene({ maskRefs }), SCENE_MS);
+  }
+
+  private async save(name: string, signal: AbortSignal, take: (maskRefs: string[]) => Promise<{ png: Buffer } & Pick<SceneShot, 'page' | 'clipped'>>, ms = CALL_MS): Promise<SceneShot> {
     try {
       const before = await this.findSecrets(signal);
       if (before.visible) return { screenshotSkipped: 'secret_visible' };
       const maskRefs = [...new Set([...this.maskRefs, ...before.refs])];
-      const png = await bounded(this.engine.screenshot({ maskRefs, ...o }), { ms: CALL_MS, signal });
+      const { png, page, clipped } = await bounded(take(maskRefs), { ms, signal });
       // 찍는 사이에 나타난 비밀값이 그림에 남았을 수 있으면 버린다
       const after = await this.findSecrets(signal);
       if (after.visible || after.refs.some((ref) => !maskRefs.includes(ref))) return { screenshotSkipped: 'secret_visible' };
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
       writeFileSync(join(this.dir, `${name}.png`), png, { mode: 0o600 });
-      return { screenshot: `${name}.png` };
+      return { screenshot: `${name}.png`, ...(page ? { page } : {}), ...(clipped ? { clipped } : {}) };
     } catch {
       return { screenshotSkipped: 'failed' };
     }

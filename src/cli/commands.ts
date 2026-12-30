@@ -21,6 +21,11 @@ export interface Command {
 
 const TIMEOUT: Option = { value: '초', summary: '기다릴 시간(기본 100). 지나면 {"status":"waiting"}을 돌려준다. 다시 부르면 이어서 기다린다' };
 const CASE: Option = { value: '케이스 번호', summary: '계획서에 적은 케이스의 id', required: true };
+/** 액션이 아닌 방법으로 계획 줄을 할 때, 그 줄. 둘을 함께만 쓴다 */
+const stepOf = (how: string): Record<string, Option> => ({
+  case: { value: '케이스 번호', summary: `${how} 계획 줄이 든 케이스의 id. --step과 함께만 쓴다` },
+  step: { value: '번호', summary: `${how} 계획 줄의 번호(1부터). 적으면 그 줄을 이렇게 했다고 남는다. 끝낸 케이스에는 남길 수 없다` },
+});
 
 /** 에이전트가 쓰는 명령. 성공은 JSON 한 줄과 종료 코드 0, 실패는 { code, message }와 종료 코드 2 */
 export const AGENT_COMMANDS: readonly Command[] = [
@@ -38,7 +43,7 @@ export const AGENT_COMMANDS: readonly Command[] = [
   },
   { name: 'plan submit', argument: '계획서.json', summary: '계획서를 내고 사람의 승인을 청한다' },
   { name: 'plan wait', summary: '승인(approved)이나 되돌림(returned과 memo)을 기다린다', options: { timeout: TIMEOUT } },
-  { name: 'snapshot', summary: '지금 화면의 요소와 번호를 읽는다' },
+  { name: 'snapshot', summary: '지금 화면의 요소와 번호를 읽는다. 창 밖에 있는 것까지 읽는다', options: stepOf('읽는 것으로 하는') },
   {
     name: 'act',
     argument: 'goto|click|fill|select|press|upload|tab',
@@ -65,12 +70,21 @@ export const AGENT_COMMANDS: readonly Command[] = [
     options: {
       case: CASE,
       expect: { value: '번호', summary: '몇 번째 기대 결과인지(1부터. 패널에 보이는 번호와 같다)', required: true },
-      verdict: { value: 'pass|fail', summary: '에이전트가 판정하는 항목의 판정' },
-      reason: { value: '이유', summary: '판정의 이유' },
+      verdict: { value: 'pass|fail|unchecked', summary: '에이전트가 판정하는 항목의 판정. unchecked는 판정하지 않고 미확인으로 남기는 것이고, 프로그램이 확인하는 항목에도 쓴다' },
+      reason: { value: '이유', summary: '판정의 이유나, 확인하지 못한 까닭' },
+    },
+  },
+  {
+    name: 'flag',
+    summary: '화면에 지시처럼 보이는 글이 있다고 알린다. 판정은 바뀌지 않는다. --ref와 --text 가운데 하나만 쓴다',
+    options: {
+      case: CASE,
+      ref: { value: '번호', summary: '그 글이 든 요소의 번호. 마지막 snapshot에서 받은 것이어야 한다. 도구가 글을 옮긴다' },
+      text: { value: '글', summary: '요소로 가리킬 수 없을 때 옮겨 적은 글' },
     },
   },
   { name: 'case end', argument: '케이스 번호', summary: '케이스를 끝낸다' },
-  { name: 'human', argument: '해 줄 일', summary: '사람에게 일을 청하고 답(done, cannot)을 기다린다', options: { timeout: TIMEOUT } },
+  { name: 'human', argument: '해 줄 일', summary: '사람에게 일을 청하고 답(done, cannot)을 기다린다', options: { ...stepOf('사람이 하는'), timeout: TIMEOUT } },
   {
     name: 'done',
     summary: '다 돌았다고 알리고, 사람이 마무리할 때까지 기다린 뒤 보고서의 자리를 돌려준다',

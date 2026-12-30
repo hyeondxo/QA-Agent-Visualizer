@@ -276,7 +276,7 @@ describe('판단하는 장면', () => {
     await act();
     await agent('case-end', { caseId: '1' });
     const page = await record();
-    await shows(page, /액션이 없는 계획 줄 2\. 안 한 줄/);
+    await shows(page, /한 기록이 없는 계획 줄 2\. 안 한 줄/);
     expect(await body(page)).toMatch(/3\. 또 안 한 줄/);
   });
 });
