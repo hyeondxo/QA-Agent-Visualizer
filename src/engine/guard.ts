@@ -1,9 +1,12 @@
 import type { BrowserContext, CDPSession, Page, Route } from 'playwright';
 import { hostAllowed, usesPort } from '../core/hosts.js';
+import { bounded } from './errors.js';
 
 interface GuardOptions {
   hosts: string[];
   denyPorts: readonly number[];
+  /** 폼의 내용이 목록 밖으로 나가는 길을 더 막는다 */
+  unattended: boolean;
   onBlocked(url: string): void;
   /** 쓸 수 있는 새 탭이 열림 */
   onTab(page: Page): void;
@@ -12,6 +15,8 @@ interface GuardOptions {
 interface Tab {
   /** CDP 세션이 보고 보내 준 맨 위 화면의 이동. 최근 것만 둔다. 세션이 붙기 전에 나간 요청은 여기에 없고, 거기서 리다이렉트로 이어지는 것도 세션이 보지 못한다 */
   readonly passed: Set<string>;
+  /** CDP 세션이 보고 보내 준, 끼워진 틀의 GET이 아닌 문서 요청. route가 꺼내 간다. 여기에 없는 것은 어디로 넘어가는지 세션이 보지 못한다 */
+  readonly posted: Set<string>;
   attached: Promise<void>;
   session?: CDPSession;
   /** 새 탭의 첫 화면. blank는 빈 화면으로 세워 둔 것이고, loading은 진짜 화면을 받는 중이다. 이때 막히면 탭을 닫는다 */
@@ -116,13 +121,18 @@ export class NavigationGuard {
     } catch {
       // 아직 탭으로 나타나지 않은 새 창이거나 탭에 속하지 않은 요청
     }
+    const sends = this.o.unattended && request.isNavigationRequest() && request.method() !== 'GET';
     if (!top) {
-      if (!usesPort(url, this.o.denyPorts)) return route.continue();
+      const seen = sends && page !== undefined && this.watch(page).posted.delete(withoutHash(url));
+      if (!usesPort(url, this.o.denyPorts) && !(sends && !(seen && this.windowAllowed(url)))) return route.continue();
       this.o.onBlocked(url);
       return route.abort('aborted');
     }
-    const blocked = !this.windowAllowed(url);
+    // 감시가 붙기 전에 나간 요청은 어디로 넘어가는지 볼 수 없다. 새 창으로 보내는 폼이 그렇다
+    const unwatched = sends && !(page && this.watch(page).passed.has(withoutHash(url)));
+    const blocked = !this.windowAllowed(url) || unwatched;
     if (blocked) this.o.onBlocked(url);
+    if (unwatched && page && /^(about:|$)/.test(page.url())) this.remove(page.close());
     if (!page) {
       const posted = !blocked && request.method() !== 'GET';
       this.asked.clear();
@@ -136,6 +146,14 @@ export class NavigationGuard {
     await tab.attached;
     tab.first = 'blank';
     return route.fulfill(BLANK);
+  }
+
+  /** 화면을 그린 쪽의 출처. 화면의 스크립트가 속일 수 없게 브라우저에 묻는다. 알 수 없으면 빈 글 */
+  async originOf(page: Page): Promise<string> {
+    const session = this.tabs.get(page)?.session;
+    if (!session) return '';
+    const { frameTree } = await bounded(session.send('Page.getFrameTree'), { ms: ANSWER_MS });
+    return frameTree.frame.securityOrigin;
   }
 
   private async onPage(page: Page): Promise<void> {
@@ -191,7 +209,7 @@ export class NavigationGuard {
   private watch(page: Page): Tab {
     const known = this.tabs.get(page);
     if (known) return known;
-    const tab: Tab = { passed: new Set(), attached: Promise.resolve() };
+    const tab: Tab = { passed: new Set(), posted: new Set(), attached: Promise.resolve() };
     this.tabs.set(page, tab);
     page.on('request', (r) => {
       if (!r.isNavigationRequest() || r.frame() !== page.mainFrame()) return;
@@ -232,12 +250,14 @@ export class NavigationGuard {
       if (frameId === mainFrame && /^https?:/i.test(url)) this.asked.set(page, Date.now());
     });
     session.on('Page.windowOpen', () => void this.asked.set(page, Date.now()));
-    session.on('Fetch.requestPaused', ({ requestId, frameId, resourceType, networkId, request: { url } }) => {
+    session.on('Fetch.requestPaused', ({ requestId, frameId, resourceType, networkId, redirectedRequestId, request: { url, method } }) => {
       const top = resourceType === 'Document' && frameId === mainFrame;
-      const blocked = top ? !this.windowAllowed(url) : usesPort(url, this.o.denyPorts);
+      const sends = this.o.unattended && !top && resourceType === 'Document' && method !== 'GET';
+      const blocked = top || sends ? !this.windowAllowed(url) : usesPort(url, this.o.denyPorts);
       if (!blocked) {
         // 다운로드도 맨 위 화면의 문서로 오지만 앞의 이동을 거두지 않는다. networkId가 없는 것으로 가린다. Playwright도 그런 요청은 route에 넘기지 않는다
         if (top && networkId) this.pass(tab, withoutHash(url));
+        if (sends && !redirectedRequestId) tab.posted.add(withoutHash(url)); // 넘어간 것은 route에 닿지 않는다
         return void session.send('Fetch.continueRequest', { requestId }).catch(() => {});
       }
       this.o.onBlocked(url);

@@ -178,7 +178,7 @@ function pinned(v: UiState): Section {
   const left = undecided(v);
   const live = past === null;
   return {
-    key: 'pinned', data: [v.runId, v.config.name, v.phase, left, tally(v)],
+    key: 'pinned', data: [v.runId, v.config.name, v.phase, left, tally(v), v.secretsRefused],
     build: () => el('header', {},
       unattendedNote(v),
       el('p', { class: 'head' }, el('span', { class: 'clip title' }, flat(v.config.name)), tag(PHASE[v.phase]), el('span', { class: 'time' }, when(v.startedAt))),

@@ -71,10 +71,10 @@ describe('지침의 규칙', () => {
     expect(code(line).map((c) => c.replace(/^qav /, '')).sort()).toEqual([...HUMAN_RULES].sort());
   });
 
-  it('사람이 없는 주행은 분명히 시켰을 때만 열고, 울타리 넷과 끝내는 법이 적혀 있다', () => {
+  it('사람이 없는 주행은 분명히 시켰을 때만 열고, 울타리 다섯과 끝내는 법, 이어 가는 법이 적혀 있다', () => {
     const text = section(skill, '사람이 없는 주행');
-    for (const rule of ['분명히 시켰을 때만', '시킨 것이 아니다', '다음 주행까지 넓히지 않는다', '이 컴퓨터(', '비밀값을 넣지 못한다', '파일을 올리지 못한다', '사람이 꺼 두었으면', '`qav human`을 부르지 않는다', '가능한 한 `agent`', '통과로 세지 않는다', '다 돌면 `qav done`을 부른다']) expect(text, rule).toContain(rule);
-    expect([...text.matchAll(/^\d\. /gm)]).toHaveLength(4);
+    for (const rule of ['분명히 시켰을 때만', '시킨 것이 아니다', '다음 주행까지 넓히지 않는다', '이 컴퓨터(', '비밀값을 넣지 못한다', '파일을 올리지 못한다', '사람이 꺼 두었으면', '`qav human`을 부르지 않는다', '가능한 한 `agent`', '통과로 세지 않는다', '다 돌면 `qav done`을 부른다', '같은 허락이다', '누르거나 넣지 못한다(`host`)', '`qav unattended on`을 실행해 달라고', '사람이 마지막 주행을 멈췄으면 열리지 않는다', '그 주행에서 돌릴 케이스만', '턴을 끝내지 않는다', '`browser_closed`나 `restarted`면 남은 케이스로 새 무인 주행을', '사람이 멈춘 것이므로 열지 않고', '`closed`로 답하고']) expect(text, rule).toContain(rule);
+    expect([...text.matchAll(/^\d\. /gm)]).toHaveLength(5);
   });
 
   it('번호는 언제나 1부터 센다고 적혀 있다', () => {

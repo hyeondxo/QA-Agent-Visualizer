@@ -17,6 +17,7 @@ export function runDir(runId: string): string {
   return join(homeDir(), 'runs', safeName(runId));
 }
 
-export function profileDir(name: string): string {
-  return join(homeDir(), 'profiles', safeName(name));
+/** 무인 주행의 프로필은 사람의 것과 다른 폴더다. 이름이 같아도 사람이 해 둔 로그인을 쓰지 못한다 */
+export function profileDir(name: string, unattended = false): string {
+  return join(homeDir(), unattended ? 'profiles-unattended' : 'profiles', safeName(name));
 }

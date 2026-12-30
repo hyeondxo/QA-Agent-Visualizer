@@ -31,7 +31,8 @@ const spot = (r: BoardResult, flagged = false): HTMLElement =>
 /** 고른 기간보다 오래된 결과인지. 돌린 적이 없으면 아니다 */
 const aged = (r: BoardRow): boolean => r.last !== undefined && days !== undefined && Date.parse(r.last.startedAt) < Date.now() - days * DAY_MS;
 const idle = (r: BoardRow): boolean => !r.last || aged(r);
-const failures = (s: Scope): number => s.counts.fail + s.extra.filter((r) => r.result === 'fail').length;
+/** 사람 주행의 실패는 무인 주행이 통과시켜도 실패로 센다 */
+const failures = (s: Scope): number => [...s.areas.flatMap((a) => a.rows), ...s.extra].filter((r) => r.result === 'fail' || r.failedByPerson).length;
 const passes = (r: BoardRow): boolean => (!onlyIdle || idle(r)) && (only === undefined || r.result === only);
 
 function rowOf(r: BoardRow, key: string): HTMLElement {
@@ -67,8 +68,9 @@ function summary(s: Scope, b: CoverageBoard): Section {
   const rows = s.areas.flatMap((a) => a.rows);
   const doubtful = rows.filter((r) => r.result === 'pass' && r.flagged).length;
   const old = rows.filter(aged).length;
+  const byPerson = [...rows, ...s.extra].filter((r) => r.failedByPerson).length;
   return {
-    key: 'summary', data: [keyOf(s), s.title, s.source, s.approved, s.runs, s.total, s.counts, s.unattended, s.unconfirmed, s.ignoredList, b.older, failed, doubtful, days, old, readAt],
+    key: 'summary', data: [keyOf(s), s.title, s.source, s.approved, s.runs, s.total, s.counts, s.unattended, s.unconfirmed, s.ignoredList, b.older, failed, doubtful, byPerson, days, old, readAt],
     build: () => el('section', { 'aria-label': '요약' },
       s.unattended > 0 && el('p', { class: 'warn' }, `무인 주행의 결과 ${s.unattended}개. 사람이 계획서를 승인하지 않은 주행에서 나왔습니다`),
       s.unconfirmed && el('p', { class: 'warn' }, `${UNCONFIRMED_LIST}입니다. 무인 주행에서만 썼습니다`),
@@ -83,6 +85,7 @@ function summary(s: Scope, b: CoverageBoard): Section {
       el('dl', { class: 'counts' }, ...[...RESULTS.filter((r) => r !== 'none' || s.name !== undefined).map((r) => [BOARD[r].text, s.counts[r]] as const), ['합', s.total] as const]
         .map(([name, n]) => el('div', {}, el('dt', {}, name), el('dd', {}, String(n))))),
       doubtful > 0 && el('p', { class: 'warn' }, `통과 가운데 살펴볼 것 ${doubtful}개. 점에 테두리가 있고 까닭이 적혀 있습니다`),
+      byPerson > 0 && el('p', { class: 'warn' }, `사람 주행에서는 실패했고 그 뒤 무인 주행만 돈 케이스 ${byPerson}개. 위의 결과는 무인 주행의 것이고, 범위 버튼의 실패 수에는 실패로 셉니다`),
       days !== undefined && el('p', old > 0 ? { class: 'warn' } : {}, `${days}일보다 오래된 결과 ${old}개${old > 0 ? '. 위의 수에 들어 있습니다' : ''}`),
       failed > 0 && el('p', { class: 'warn' }, `범위 목록에 없는 케이스 ${failed}개가 실패했습니다. 위의 수에는 들지 않습니다`)),
   };

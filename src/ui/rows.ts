@@ -2,7 +2,7 @@ import type { CaseView, Failure, PastUnverified, RunView, ScreenFlag, Unverified
 import type { ActionRequest, Shot } from '../core/types.js';
 import { button, el, lines, long } from './dom.js';
 import type { Child } from './dom.js';
-import { actionTags, ANSWERED, clock, CUT_TEXT, cutShort, dialogText, duringTurn, engineText, failureText, FLAGS, howText, JUDGE, noShotText, PARTLY, passNotes, RESULT, retriedTag, sceneText, STEPS_BY, tally, UNATTENDED, UNCONFIRMED_RUN, unverifiedTags, verdictTag, verifyText, whyUnverified } from './labels.js';
+import { actionTags, ANSWERED, clock, CUT_TEXT, cutShort, dialogText, duringTurn, engineText, failureText, FLAGS, howText, JUDGE, noShotText, PARTLY, passNotes, RESULT, retriedTag, sceneText, STEPS_BY, tally, secretsRefused, UNATTENDED, UNCONFIRMED_RUN, unverifiedTags, verdictTag, verifyText, whyUnverified } from './labels.js';
 import type { Tag } from './labels.js';
 import type { Item } from './timeline.js';
 
@@ -158,4 +158,5 @@ export function copyButton(label: string, text: string, key: string): HTMLElemen
 
 /** 무인 주행이면 화면의 맨 위에 두는 알림 */
 export const unattendedNote = (view: RunView): HTMLElement | false => view.config.unattended === true && el('div', { class: 'unattended' },
-  el('p', { class: 'warn' }, UNATTENDED), view.unconfirmedList && el('p', { class: 'warn' }, UNCONFIRMED_RUN));
+  el('p', { class: 'warn' }, UNATTENDED), view.unconfirmedList && el('p', { class: 'warn' }, UNCONFIRMED_RUN),
+  view.secretsRefused !== undefined && el('p', { class: 'warn' }, secretsRefused(view.secretsRefused)));

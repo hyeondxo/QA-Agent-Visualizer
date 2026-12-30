@@ -1,13 +1,18 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AGENT_COMMANDS, ERROR_CODES, HUMAN_COMMANDS, main } from '../../src/cli/main.js';
 import type { CliIo } from '../../src/cli/main.js';
 import { homeDir, profileDir, runDir } from '../../src/core/paths.js';
 import { MemorySecretStore } from '../../src/core/secrets.js';
+import { setUnattended } from '../../src/core/unattended.js';
 import type { RunEvent } from '../../src/core/types.js';
+import { version } from '../../src/core/version.js';
+import { daemonFile } from '../../src/daemon/info.js';
 import { EngineError } from '../../src/engine/engine.js';
 import { isolateHome, plan, SECRET, sleep, tempDir } from '../daemon/helpers.js';
 import { daemon } from '../daemon/server-helpers.js';
@@ -180,6 +185,7 @@ describe('주행 한 바퀴', () => {
 
 describe('사람 없이 도는 주행', () => {
   const ALONE = [...START, '--unattended'];
+  beforeEach(() => setUnattended(true));
 
   it('승인과 마무리를 기다리지 않고 끝까지 돌고, 답마다 무인 주행임이 있다', async () => {
     const s = await daemon();
@@ -214,11 +220,18 @@ describe('사람 없이 도는 주행', () => {
     expect(help).toContain('[--unattended] [--headless]');
   });
 
-  it('사람이 터미널에서 끄고 켠다. 도구가 꺼져 있어도 되고, 끌 때 도는 무인 주행이 있으면 알린다', async () => {
+  it('승인된 계획이 없어도 qav done이 닫고, 새 주행을 열 수 있다', async () => {
+    await daemon();
+    await qav(ALONE);
+    for (let i = 0; i < 2; i++) expect(await qav(['done', '--note', '계획서를 고치지 못함'])).toMatchObject({ code: 0, body: { status: 'closed', stopReason: 'no_plan' } });
+    expect((await qav(ALONE)).code).toBe(0);
+  });
+
+  it('사람이 터미널에서 켜고 끈다. 처음에는 꺼져 있고, 끌 때 도는 무인 주행이 있으면 알린다', async () => {
     const human = (word: string) => qav(['unattended', word], { stdin: terminal().stdin });
-    expect((await human('off')).body).toEqual({ unattended: 'off' });
+    setUnattended(false);
     const s = await daemon();
-    expect((await qav(ALONE)).body).toMatchObject({ code: 'unattended', message: expect.stringContaining('꺼') });
+    expect((await qav(ALONE)).body).toMatchObject({ code: 'unattended', message: expect.stringContaining('qav unattended on') });
     expect((await human('maybe')).body).toMatchObject({ code: 'usage' });
     expect((await human('on')).body).toEqual({ unattended: 'on' });
     expect((await qav(ALONE)).code).toBe(0);
@@ -250,6 +263,28 @@ describe('기다리는 명령', () => {
 });
 
 describe('실패', () => {
+  it('다른 판의 데몬이 모르는 값이라고 거절하면, 도구를 다시 띄워야 한다고 알린다. 같은 판이면 붙이지 않는다', async () => {
+    let seen: object = { pid: process.pid };
+    let reply = { code: 'bad_request', message: '모르는 항목이 있습니다: unattended' };
+    const old = createServer((req, res) => {
+      const ping = req.url === '/agent/ping';
+      res.writeHead(ping ? 200 : 400, { 'content-type': 'application/json' }).end(JSON.stringify(ping ? seen : reply));
+    });
+    await new Promise<void>((r) => old.listen(0, '127.0.0.1', r));
+    onTestFinished(() => void old.close());
+    mkdirSync(homeDir(), { recursive: true });
+    writeFileSync(daemonFile(), JSON.stringify({ pid: process.pid, port: (old.address() as AddressInfo).port, agentToken: 'x' }));
+    const message = async () => (await qav([...START, '--unattended'])).body.message as string;
+    expect(await message()).toMatch(/unattended.*다른 판.*qav stop-daemon/);
+    seen = { pid: process.pid, version: '0.0.1' };
+    expect(await message()).toContain('다른 판');
+    reply = { code: 'busy', message: '하던 일이 있습니다' };
+    expect(await message()).toBe('하던 일이 있습니다');
+    reply = { code: 'bad_request', message: '틀림' };
+    seen = { pid: process.pid, version: version() };
+    expect(await message()).toBe('틀림');
+  });
+
   it('승인 전의 액션은 종료 코드 2와 not_approved다', async () => {
     await daemon();
     await qav(START);
@@ -492,5 +527,11 @@ describe('사람이 쓰는 명령', () => {
     await s.close();
     expect((await reset()).body).toEqual({ reset: 'default' });
     expect((await reset()).body).toMatchObject({ code: 'usage' });
+    // 무인 주행이 따로 쓰는 프로필도 함께 지운다
+    for (const which of [[true], [false, true]]) {
+      for (const alone of which) mkdirSync(profileDir('default', alone), { recursive: true });
+      expect((await reset()).body).toEqual({ reset: 'default' });
+      expect([false, true].map((alone) => existsSync(profileDir('default', alone)))).toEqual([false, false]);
+    }
   });
 });

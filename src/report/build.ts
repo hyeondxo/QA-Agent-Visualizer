@@ -4,7 +4,7 @@ import type { Redactor } from '../core/redact.js';
 import type { CaseView, EngineFailure, ExpectationView, RunView, Unverified } from '../core/state.js';
 import type { Shot } from '../core/types.js';
 import { cleanUrlsIn } from '../core/urls.js';
-import { actionTags, ANSWERED, caseTags, clock, CUT_TEXT, duringTurn, engineText, failureText, FLAGS, FLAGS_HINT, JUDGE, leftUnverified, NOT_JUDGED, noShotText, OMITTED, PARTLY, passNotes, PRIOR_UNVERIFIED, readNote, RESULT, retriedTag, sceneText, sinceScene, STEPS_BY, stepsBy, STOPPED, tally, UNATTENDED, UNCONFIRMED_RUN, UNDONE, undoneSteps, unverifiedText, verdictTag, verifyText, when, whyUnverified } from '../ui/labels.js';
+import { actionTags, ANSWERED, caseTags, clock, CUT_TEXT, duringTurn, engineText, failureText, FLAGS, FLAGS_HINT, JUDGE, leftUnverified, NOT_JUDGED, noShotText, OMITTED, PARTLY, passNotes, PRIOR_UNVERIFIED, readNote, RESULT, retriedTag, sceneText, sinceScene, STEPS_BY, stepsBy, STOPPED, tally, secretsRefused, UNATTENDED, UNCONFIRMED_RUN, UNDONE, undoneSteps, unverifiedText, verdictTag, verifyText, when, whyUnverified } from '../ui/labels.js';
 import { flat } from '../ui/text.js';
 import { plain, short } from './markdown.js';
 import { withoutHome } from './paths.js';
@@ -90,7 +90,7 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
   const lines = [
     `# ${text(view.config.name)} (${when(view.startedAt)})`,
     '',
-    ...(view.config.unattended ? [`**${UNATTENDED}**`, '', ...(view.unconfirmedList ? [`${UNCONFIRMED_RUN}.`, ''] : [])] : []),
+    ...(view.config.unattended ? [`**${UNATTENDED}**`, '', ...(view.unconfirmedList ? [`${UNCONFIRMED_RUN}.`, ''] : []), ...(view.secretsRefused === undefined ? [] : [`${secretsRefused(view.secretsRefused)}.`, ''])] : []),
     ...(stopped ? [`**중단됨**: ${STOPPED[view.stopReason ?? 'person']}. 여기까지의 결과입니다.`, ''] : []),
     ...table([
       ...n.results,

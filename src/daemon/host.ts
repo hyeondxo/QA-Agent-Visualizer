@@ -4,7 +4,7 @@ import { EventLog } from '../core/events.js';
 import { profileDir, runDir } from '../core/paths.js';
 import { Redactor } from '../core/redact.js';
 import type { SecretStore } from '../core/secrets.js';
-import { unattendedOff } from '../core/unattended.js';
+import { unattendedSince } from '../core/unattended.js';
 import type { BrokenState, RunSummary, UiState } from '../core/state.js';
 import type { RunConfig } from '../core/types.js';
 import { EngineError } from '../engine/engine.js';
@@ -12,7 +12,7 @@ import type { BrowserEngine } from '../engine/engine.js';
 import { AgentError, bad, SecretGiven } from './errors.js';
 import { previousList, reviewOf, withoutListOf } from './coverage.js';
 import type { CoverageBoard, Previous } from './coverage.js';
-import { listRuns, pastRun, readBoard, readDigests, readEvents, runIds, safeWith } from './past.js';
+import { aloneHeld, listRuns, pastRun, readBoard, readDigests, readEvents, runIds, safeWith } from './past.js';
 import { ended } from './report.js';
 import { RunController } from './run.js';
 
@@ -146,15 +146,17 @@ export class RunHost {
     if (this.starting) throw new AgentError('busy', '다른 주행을 여는 중입니다');
     if (this.run && !ended(this.run.glance.phase)) {
       throw new AgentError('unfinished_run', this.run.unattended
-        ? '끝나지 않은 무인 주행이 있습니다. qav status로 상태를 보고 이어서 하거나, qav done으로 끝낸 뒤에 새로 열어 주세요. 계획서를 내기 전이면 계획서부터 내야 끝낼 수 있습니다'
+        ? '끝나지 않은 무인 주행이 있습니다. qav status로 상태를 보고 이어서 하거나, qav done으로 끝낸 뒤에 새로 열어 주세요'
         : '끝나지 않은 주행이 있습니다. qav status로 상태를 보고 이어서 하거나, 사람이 패널에서 마무리하거나 멈춘 뒤에 새로 열어 주세요');
     }
-    if (config.unattended && unattendedOff()) throw new AgentError('unattended', '사람이 무인 주행을 꺼 두었습니다. 사람이 승인하는 주행으로 열어 주세요');
+    const since = unattendedSince();
+    if (config.unattended && since === undefined) throw new AgentError('unattended', '무인 주행이 꺼져 있습니다. 사람이 자기 터미널에서 qav unattended on을 실행해야 열 수 있습니다. 사람에게 그 명령을 청하거나, 사람이 승인하는 주행으로 열어 주세요');
     if (this.refusals >= MAX_SECRET_REFUSALS) {
       throw bad(`비밀값이 든 주행 설정을 ${MAX_SECRET_REFUSALS}번 거절해, 더는 주행을 열지 않습니다. 사람에게 알려 주세요. 사람이 확인하고 도구를 다시 띄우면 열 수 있습니다`);
     }
     this.starting = true;
     try {
+      if (config.unattended) await this.assertNotHeld(since!);
       const engine = this.o.engineFor();
       const runId = newRunId();
       const run = new RunController(this.options(runId, config, engine, new EventLog(join(runDir(runId), 'events.jsonl'))));
@@ -169,6 +171,14 @@ export class RunHost {
     } finally {
       this.starting = false;
     }
+  }
+
+  /** 사람이 멈춘 뒤에 무인 주행으로 이어 가지 못하게 한다. since는 사람이 무인 주행을 켠 때다 */
+  private async assertNotHeld(since: number): Promise<void> {
+    const held = this.run?.stoppedUnrecorded ? 'stopped' : await aloneHeld(since);
+    if (!held) return;
+    const why = { stopped: '사람이 마지막 주행을 멈췄습니다', unread: '마지막 주행의 기록을 읽지 못해 사람이 멈췄는지 알 수 없습니다', refused: '무인 주행에서 비밀값이 든 글을 거듭 거절했습니다' }[held];
+    throw new AgentError('unattended', `${why}. 무인 주행으로 이어 갈 수 없습니다. 사람의 말을 기다려 주세요. 사람이 승인하는 주행을 한 번 돌거나, 사람이 자기 터미널에서 qav unattended on을 다시 실행하면 열 수 있습니다`);
   }
 
   openPanel(): Promise<void> {
@@ -191,7 +201,7 @@ export class RunHost {
   private async launch(run: RunController, engine: BrowserEngine): Promise<void> {
     this.engine = engine;
     try {
-      await run.launch({ profileDir: profileDir(run.profile), headless: run.headless || this.o.headless });
+      await run.launch({ profileDir: profileDir(run.profile, run.unattended), headless: run.headless || this.o.headless });
       if (!run.headless && run.glance.phase !== 'stopped') await this.o.openPanel();
     } catch (e) {
       run.stop('launch_failed');

@@ -38,6 +38,11 @@ export interface LaunchOptions {
    */
   denyPorts: readonly number[];
   headless?: boolean;
+  /**
+   * 무인 주행. 폼의 내용이 목록 밖으로 나가지 않게, 끼워진 틀이 목록 밖으로 보내는 GET이 아닌 문서 요청도 막는다.
+   * 어디로 넘어가는지 볼 수 없는 것(새 창으로 보내는 폼, 감시가 붙기 전의 새 창이 틀로 보내는 폼)은 목록 안으로 가도 막는다.
+   */
+  unattended?: true;
   /** 이동을 막을 때마다 부른다. 액션이 끝난 뒤에 막힌 것도 알린다 */
   onBlocked(url: string): void;
   /** 화면이 띄운 대화 상자를 닫거나 수락할 때마다 부른다. message는 가리지 않은 원문이다 */

@@ -225,6 +225,8 @@ export interface RunView {
   config: RunConfig;
   /** 무인 주행이라 사람이 확인하지 않은 범위 목록으로 돎 */
   unconfirmedList?: true;
+  /** 무인 주행에서 비밀값을 넣으려 해 거절한 수 */
+  secretsRefused?: number;
   startedAt: string;
   phase: Phase;
   /** 사람이 멈춘 것이 아니면 그 까닭 */
@@ -368,6 +370,7 @@ export function reduce(events: RunEvent[]): RunView {
   const engineFailures: EngineFailure[] = [];
   const dialogs: RunView['dialogs'] = [];
   let dialogsOmitted = false;
+  let secretsRefused = 0;
   let scenes = 0;
   /** 사람 차례가 시작된 뒤로 아직 액션이 없음. 끝난 뒤에 늦게 온 것도 사람이 한 일의 결과일 수 있다 */
   let afterTurn = false;
@@ -397,6 +400,9 @@ export function reduce(events: RunEvent[]): RunView {
     switch (e.type) {
       case 'run_started':
       case 'plan_rejected':
+        break;
+      case 'secret_refused':
+        secretsRefused++;
         break;
       case 'engine_failed':
         engineFailures.push({ at: e.at, during: e.during, error: e.error, ...(e.detail === undefined ? {} : { detail: e.detail }), ...(e.caseId === undefined ? {} : { caseId: e.caseId, index: e.index, revision: approvedRevision }), ...lastAction() });
@@ -531,6 +537,7 @@ export function reduce(events: RunEvent[]): RunView {
       case 'stopped':
         interruptPending();
         stopReason = e.reason;
+        agentNote = e.note ?? agentNote;
         phase = 'stopped';
         break;
       case 'agent_done':
@@ -609,6 +616,7 @@ export function reduce(events: RunEvent[]): RunView {
     humanTurns,
     agentNote,
     ...(first.config.unattended && first.config.coverage ? { unconfirmedList: true as const } : {}),
+    ...(secretsRefused > 0 ? { secretsRefused } : {}),
     blockedNavigations,
     dialogs,
     engineFailures,

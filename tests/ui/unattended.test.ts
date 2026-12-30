@@ -1,11 +1,14 @@
+import { readFileSync } from 'node:fs';
 import type { Page } from 'playwright';
-import { expect, it } from 'vitest';
+import { beforeEach, expect, it } from 'vitest';
+import { setUnattended } from '../../src/core/unattended.js';
 import { isolateHome } from '../daemon/helpers.js';
 import { approve, did, DONE, HUMAN, kase, listOf, planOf, writeRun } from '../daemon/runs.js';
 import { daemon } from '../daemon/server-helpers.js';
 import { base, body, open, press, shows } from './helpers.js';
 
 isolateHome();
+beforeEach(() => setUnattended(true));
 const BANNER = '무인 주행: 사람이 계획서를 승인하지 않았습니다';
 const UNCONFIRMED = '이 주행의 범위 목록은 사람이 확인하지 않았습니다';
 const ALONE = { unattended: true } as const;
@@ -49,6 +52,30 @@ it('패널과 전체 기록의 맨 위에 처음부터 끝까지 무인 주행�
   await log.reload();
   await log.getByText(/주행 목록 1개/).click();
   await shows(log, '(무인, 마무리됨)');
+});
+
+it('비밀값을 거절한 수와, 계획 없이 닫은 까닭이 화면과 보고서에 보인다', async () => {
+  const { page, submit, agent } = await open({ config: ALONE });
+  await submit(base);
+  await page.getByRole('button', { name: '일시중지' }).waitFor();
+  expect((await agent('act', { request: { caseId: '1', step: 1, say: '넣기', kind: 'fill', ref: 'e1', secretName: 'qa-password' } })).status).toBe(409);
+  await shows(page, '비밀값을 넣으려 한 것을 1번 거절했습니다');
+  const { report } = (await agent('done', {})).body as { report: string };
+  expect(readFileSync(report, 'utf8')).toContain('비밀값을 넣으려 한 것을 1번 거절했습니다.');
+  await agent('start', { config: { name: '둘째', hosts: ['127.0.0.1'], profile: 'default', accounts: [], ...ALONE } });
+  await agent('done', {});
+  await shows(page, '승인된 계획 없이 에이전트가 무인 주행을 끝냈습니다');
+});
+
+it('사람 주행에서 실패하고 무인 주행이 통과시킨 케이스는 줄과 요약에 보이고, 범위 버튼에서 실패로 센다', async () => {
+  writeRun(ago(3), [...approve(planOf(kase('1'), kase('2'))), ...did('1', 'fail'), ...did('2', 'pass'), ...DONE], maple('1', '2'));
+  writeRun(ago(2), [...approve(planOf(kase('1'), kase('2'))), ...did('1', 'pass'), ...DONE], { ...maple('1', '2'), ...ALONE });
+  writeRun(ago(1), [...approve(planOf(kase('1'))), ...did('1', 'pass'), ...DONE], { coverage: listOf('oak', ['1']) });
+  const page = await board();
+  await page.getByRole('button', { name: /maple.*실패 1/ }).click();
+  expect(await row(page, '1').innerText()).toContain('사람 주행에서는 실패');
+  expect(await row(page, '2').innerText()).toContain('가장 최근 주행의 계획에 있었으나 손대지 않음');
+  await shows(page, '사람 주행에서는 실패했고 그 뒤 무인 주행만 돈 케이스 1개');
 });
 
 it('사람이 승인하는 주행의 패널에는 그런 글이 없다', async () => {

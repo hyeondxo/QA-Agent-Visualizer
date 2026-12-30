@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { startDemo } from '../../demo/server.js';
 import { MemorySecretStore } from '../../src/core/secrets.js';
+import { setUnattended } from '../../src/core/unattended.js';
 import { readBoard } from '../../src/daemon/past.js';
 import { PlaywrightEngine } from '../../src/engine/playwright.js';
 import { isolateHome } from '../daemon/helpers.js';
@@ -32,6 +33,8 @@ it('본보기 계획서를 사람 없이 끝까지 돌고, 보고서와 모아 �
   const s = await daemon({ engineFor, secrets, headless: false, panel: true, holdMs: 1000 });
   const { ok, qav } = shell();
   const START = ['start', '--name', '연습용 사이트', '--hosts', '127.0.0.1', '--profile', 'demo', '--coverage', resolve(examples, 'demo-coverage.json'), '--unattended', '--headless'];
+  expect((await qav(...START)).body).toMatchObject({ code: 'unattended' });
+  setUnattended(true); // 사람이 터미널에서 qav unattended on을 실행한 것
   await ok(...START);
   expect(s.d.panel?.page()).toBeUndefined();
   expect(await ok('plan', 'submit', resolve(examples, 'demo-plan.json'))).toMatchObject({ revision: 1 });

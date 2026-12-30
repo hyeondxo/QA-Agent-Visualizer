@@ -13,7 +13,7 @@ import { EngineError, PausedError, StaleRefError, StoppedError } from '../engine
 import type { BrowserEngine, PerformOptions, PerformResult, SnapElement, Snapshot } from '../engine/engine.js';
 import { bounded } from '../engine/errors.js';
 import { flat } from '../ui/text.js';
-import { AgentError, bad } from './errors.js';
+import { AgentError, bad, SecretGiven } from './errors.js';
 import { Gate, isMistake, NO_VIEW_MESSAGE } from './gate.js';
 import { assertRevisions } from './history.js';
 import { MAX_ACTUAL, Recorder, STRUCTURAL } from './recorder.js';
@@ -95,7 +95,7 @@ export interface RunStatus {
   unattended?: true;
 }
 
-const MAX_SUBMISSIONS = 30;
+export const MAX_SUBMISSIONS = 30;
 const MAX_BLOCKED = 200;
 const MAX_BLOCKED_URL = 500;
 const MAX_DIALOGS = 200;
@@ -180,6 +180,7 @@ export class RunController {
   launch(o: { profileDir: string; headless?: boolean }): Promise<void> {
     return this.o.engine.launch({
       ...o,
+      ...(this.config.unattended ? { unattended: true } : {}),
       hosts: this.config.hosts,
       denyPorts: this.ownPorts,
       onBlocked: (url) => this.navigationBlocked(url),
@@ -218,6 +219,11 @@ export class RunController {
     return this.config.headless === true;
   }
 
+  /** 사람이 멈췄는데 기록하지 못함 */
+  get stoppedUnrecorded(): boolean {
+    return this.halted && this.state.phase !== 'stopped' && this.gate.haltReason === undefined;
+  }
+
   /** 상태를 가리거나 만들지 못해도 알 수 있는 것 */
   get glance(): Pick<RunView, 'runId' | 'phase'> {
     return { runId: this.o.runId, phase: this.halted ? 'stopped' : this.phase };
@@ -230,20 +236,26 @@ export class RunController {
     if (this.gate.busy || this.phase === 'human_turn') throw new AgentError('busy', '하던 일이 끝난 뒤에 제출해 주세요');
     if (this.phase === 'agent_done' || this.phase === 'finalized') throw bad('이미 끝난 주행입니다');
     this.assertRoom();
-    const submissions = this.events.filter((e) => e.type === 'plan_submitted' || e.type === 'plan_rejected').length;
     this.deliveredTurns = this.state.humanTurns.length; // 다른 일을 시작했으면 앞의 답은 받은 것이다
-    if (submissions >= MAX_SUBMISSIONS) throw bad(`계획서는 한 주행에 ${MAX_SUBMISSIONS}번까지 제출할 수 있습니다. 더 고쳐야 하면 사람에게 패널에서 이 주행을 멈춰 달라고 한 뒤 새 주행을 열어 주세요`);
+    if (this.submissions >= MAX_SUBMISSIONS) {
+      throw bad(`계획서는 한 주행에 ${MAX_SUBMISSIONS}번까지 제출할 수 있습니다. 더 고쳐야 하면 ${this.unattended ? 'qav done으로 이 주행을 닫고' : '사람에게 패널에서 이 주행을 멈춰 달라고 한 뒤'} 새 주행을 열어 주세요`);
+    }
     let plan: Plan;
     try {
       plan = validPlan(json, this.redactor);
     } catch (e) {
-      if (!(e instanceof SecretUnavailableError)) this.emit({ type: 'plan_rejected' });
+      if (!(e instanceof SecretUnavailableError)) this.emit({ type: 'plan_rejected', ...(e instanceof SecretGiven ? { secret: true } : {}) });
       throw this.book.safeError(e);
     }
     const revision = this.state.planRevision + 1;
     this.emit({ type: 'plan_submitted', plan, revision });
     if (this.config.unattended) this.emit({ type: 'plan_approved', revision, by: 'tool', listUnconfirmed: true });
     return { revision };
+  }
+
+  /** 계획서를 낸 수. 무인 주행에서 글에 든 비밀값을 거절한 것도 함께 센다. 거절하는 답은 값을 맞혀 보는 데 쓰일 수 있다 */
+  private get submissions(): number {
+    return this.events.filter((e) => e.type === 'plan_submitted' || e.type === 'plan_rejected' || (e.type === 'secret_refused' && !e.named)).length;
   }
 
   async waitPlan(timeoutMs: number): Promise<{ status: 'approved' | 'returned' | 'timeout'; memo?: string }> {
@@ -314,7 +326,14 @@ export class RunController {
       const request = validAction(input, this.planCase(input.caseId).steps.length, this.config.uploadDir);
       const alone = this.config.unattended === true;
       const secret = alone && request.secretName !== undefined ? undefined : this.secretFor(request);
-      if (alone && (secret || request.secretName !== undefined)) throw new AgentError('unattended', '무인 주행에서는 비밀값을 넣을 수 없습니다. 사람이 승인하는 주행으로 열어야 합니다');
+      if (alone && (secret || request.secretName !== undefined)) {
+        this.emit({ type: 'secret_refused', caseId: request.caseId, ...(request.secretName === undefined ? {} : { named: true }) });
+        if (this.submissions >= MAX_SUBMISSIONS && request.secretName === undefined) {
+          this.stop('secret_refused');
+          throw this.gate.stoppedError();
+        }
+        throw new AgentError('unattended', '무인 주행에서는 비밀값을 넣을 수 없습니다. 사람이 승인하는 주행으로 열어야 합니다');
+      }
       const actionId = `a${this.events.filter((e) => e.type === 'action_requested').length + 1}`;
       this.emit({
         type: 'action_requested',
@@ -426,7 +445,7 @@ export class RunController {
       // 오류로 실패한 액션은 실패로 남긴다. 이동이 막힌 것은 응답에 함께 싣는다
       if (!failure && this.blockedCount > blockedBefore) {
         const urls = this.takeBlocked();
-        throw block('host', '대상 주소 목록 밖으로의 이동을 막았습니다', undefined, urls);
+        throw block('host', alone ? '대상 주소 목록 밖으로의 이동이나, 무인 주행에서 막는 폼을 막았습니다' : '대상 주소 목록 밖으로의 이동을 막았습니다', undefined, urls);
       }
       const shot = await this.shooter.capture(actionId, signal);
       const url = this.book.safeUrl(this.o.engine.currentUrl());
@@ -580,15 +599,17 @@ export class RunController {
     if (this.phase !== 'human_turn') this.deliveredTurns = this.state.humanTurns.length;
   }
 
-  /** 다 돌았다고 알린다. 이미 알렸으면 아무 일도 하지 않는다 */
+  /** 다 돌았다고 알린다. 이미 알렸으면 아무 일도 하지 않는다. 무인 주행은 승인된 계획이 없어도 닫을 수 있다. 닫을 사람이 없기 때문이다 */
   agentDone(note?: string): void {
-    if (this.phase === 'finalized') return;
+    if (this.phase === 'finalized' || this.closedWithoutPlan) return;
     if (this.phase === 'agent_done' && !this.halted) return this.finalizeAlone();
-    this.gate.assertDrivable();
+    const noPlan = this.unattended && !this.halted && (this.phase === 'awaiting_plan' || this.phase === 'awaiting_approval');
+    if (!noPlan) this.gate.assertDrivable();
     if (this.gate.busy) throw new AgentError('busy', '하던 일이 끝난 뒤에 알려 주세요');
     if (note !== undefined && typeof note !== 'string') throw bad('메모는 글이어야 합니다');
     // 자른 자리에 비밀값의 앞부분이 남지 않도록, 가린 뒤에 길이를 보고 넘치면 받지 않는다
     const safe = blank(note) ? undefined : freeText(this.book.safeText(note!), '메모');
+    if (noPlan) return this.stop('no_plan', safe);
     this.emit({ type: 'agent_done', ...(safe === undefined ? {} : { note: safe }) });
     this.finalizeAlone();
   }
@@ -598,8 +619,14 @@ export class RunController {
     if (this.config.unattended) this.emit({ type: 'finalized', by: 'tool' });
   }
 
-  async waitFinalized(timeoutMs: number): Promise<{ finalized: boolean }> {
+  private get closedWithoutPlan(): boolean {
+    return this.halted && this.state.stopReason === 'no_plan';
+  }
+
+  /** closed는 승인된 계획 없이 닫은 무인 주행 */
+  async waitFinalized(timeoutMs: number): Promise<{ finalized: boolean; closed?: true }> {
     const ms = waitMs(timeoutMs);
+    if (this.closedWithoutPlan) return { finalized: false, closed: true };
     await this.gate.until(() => this.halted || this.phase === 'finalized', ms);
     if (this.halted) throw this.gate.stoppedError();
     return { finalized: this.phase === 'finalized' };
@@ -667,12 +694,12 @@ export class RunController {
   }
 
   /** reason은 사람이 누른 것이 아닐 때의 까닭 */
-  stop(reason?: StopReason): void {
+  stop(reason?: StopReason, note?: string): void {
     if (this.phase === 'stopped' || this.phase === 'finalized') return;
     this.gate.halt(reason);
     const { haltReason } = this.gate;
     try {
-      this.emit({ type: 'stopped', ...(haltReason ? { reason: haltReason } : {}) });
+      this.emit({ type: 'stopped', ...(haltReason ? { reason: haltReason } : {}), ...(note === undefined ? {} : { note }) });
     } finally {
       this.gate.wake();
     }

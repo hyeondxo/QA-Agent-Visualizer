@@ -121,7 +121,7 @@ export class PlaywrightEngine implements BrowserEngine {
       o.onBlocked(url);
     };
     this.takesFiles = (frame) => frameAllowed(frame, (url) => hostAllowed(url, o.hosts, o.denyPorts));
-    this.guard = new NavigationGuard(context, { hosts: o.hosts, denyPorts: o.denyPorts, onBlocked, onTab: track });
+    this.guard = new NavigationGuard(context, { hosts: o.hosts, denyPorts: o.denyPorts, unattended: o.unattended === true, onBlocked, onTab: track });
     if (context.pages().length === 0) await context.newPage();
     context.pages().forEach(track);
     await this.guard.install();
@@ -223,7 +223,7 @@ export class PlaywrightEngine implements BrowserEngine {
     if (!needsElement(req)) return whenAllowed(o, here, async () => o.listedFramesOnly && this.assertListed(await focusedFrame(page.mainFrame())), () => page.keyboard.press(req.key!));
     const { el, frame } = await this.locate(req.ref!);
     if (o.listedFramesOnly) await this.assertListed(frame);
-    const input = new Input(page, frame, el, o, this.takesFiles);
+    const input = new Input(page, frame, el, o, this.takesFiles, o.listedFramesOnly && ((f) => this.assertListed(f)));
     if (req.kind === 'click') return input.click();
     if (req.kind === 'fill') return input.fill(o.secret ?? req.text!);
     if (req.kind === 'select') return input.select(o.secret ?? req.text!);
@@ -232,7 +232,10 @@ export class PlaywrightEngine implements BrowserEngine {
   }
 
   private async assertListed(frame: Frame): Promise<void> {
-    if (!(await this.takesFiles(frame))) throw new EngineError('outside');
+    if (await this.takesFiles(frame)) return;
+    // 스크립트가 연 빈 창에는 주소가 없다. 창을 연 화면의 출처를 이어받으므로 그것으로 본다
+    if (!frame.parentFrame() && /^about:blank(?:#|$)/.test(frame.url()) && this.guard!.windowAllowed(await this.guard!.originOf(frame.page()))) return;
+    throw new EngineError('outside');
   }
 
   private async goto(page: Page, url: string, signal: AbortSignal): Promise<void> {

@@ -45,16 +45,47 @@ export async function frameAllowed(frame: Frame, allowed: (url: string) => boole
   return (await frame.frameElement()).evaluate((el) => (el as HTMLIFrameElement).contentDocument !== null);
 }
 
-/** 글쇠를 받을 틀. 끼워진 틀에 초점이 있으면 그 틀이다 */
-export async function focusedFrame(frame: Frame): Promise<Frame> {
-  const active = await frame.evaluateHandle(() => {
-    let el = document.activeElement;
-    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
-    return el;
-  });
-  const inner = await active.asElement()?.contentFrame();
-  return inner ? focusedFrame(inner) : frame;
+interface Point {
+  x: number;
+  y: number;
 }
+
+/** frame 안에 끼워진 틀 가운데 fits인 것을 끝까지 따라간다. 틀의 요소에서 바깥으로 살피므로 닫힌 shadow DOM 안에 있어도 안다 */
+async function innermost(frame: Frame, fits: (el: ElementHandle) => Promise<boolean>): Promise<Frame> {
+  const inside = await Promise.all(frame.childFrames().map(async (child) => {
+    try {
+      return await fits(await child.frameElement());
+    } catch (e) {
+      if (child.isDetached()) return false; // 보는 사이에 없어진 틀은 받지 못한다
+      throw e;
+    }
+  }));
+  const next = frame.childFrames().length === inside.length ? frame.childFrames()[inside.indexOf(true)] : undefined;
+  return next ? innermost(next, fits) : frame;
+}
+
+/** 글쇠를 받을 틀. 끼워진 틀에 초점이 있으면 그 틀이다 */
+export const focusedFrame = (frame: Frame): Promise<Frame> => innermost(frame, (el) => el.evaluate((node) => {
+  for (let at = node as Element; ;) {
+    const root = at.getRootNode() as Document | ShadowRoot;
+    if (root.activeElement !== at) return false;
+    if (!(root instanceof ShadowRoot)) return true;
+    at = root.host;
+  }
+}));
+
+/** 창의 그 자리를 누르면 받을 틀 */
+export const frameAt = (frame: Frame, point: Point): Promise<Frame> => innermost(frame, async (el) => {
+  const box = await el.boundingBox();
+  if (!box || box.width === 0 || box.height === 0) return false;
+  const [x, y] = [(point.x - box.x) / box.width, (point.y - box.y) / box.height];
+  if (x < 0 || y < 0 || x > 1 || y > 1) return false;
+  // 다른 것이 덮고 있으면 틀이 받지 않는다
+  return el.evaluate((node, at) => {
+    const r = (node as Element).getBoundingClientRect();
+    return ((node as Element).getRootNode() as Document | ShadowRoot).elementFromPoint(r.left + at.x * r.width, r.top + at.y * r.height) === node;
+  }, { x, y });
+});
 
 /** 준비한 뒤 관문을 지나 그 자리에서 입력한다. 일시중지면 재개를 기다렸다가 준비부터 다시 한다 */
 export async function whenAllowed<P, T>(o: PerformOptions, address: () => string, prepare: () => Promise<P>, input: (prepared: P) => Promise<T>): Promise<T> {
@@ -80,6 +111,8 @@ export class Input {
     private readonly o: PerformOptions,
     /** 파일을 넘겨도 되는 틀인지 */
     private readonly takesFiles: (frame: Frame) => Promise<boolean>,
+    /** 입력해도 되는 틀이 아니면 던진다. 없으면 어느 틀이든 된다 */
+    private readonly assertListed?: (frame: Frame) => Promise<void>,
   ) {}
 
   /** 할 수 없는 요소면 준비를 기다리지 않고 바로 알린다. 기다린 뒤에 보면 조작 실수가 사이트의 실패로 남는다 */
@@ -88,7 +121,52 @@ export class Input {
   }
 
   async click(): Promise<void> {
-    await this.pass(() => this.clickPoint(), (at) => this.page.mouse.click(at.x, at.y));
+    if (!this.assertListed) return this.pass(() => this.clickPoint(), (at) => this.page.mouse.click(at.x, at.y));
+    // Playwright가 미리 눌러 보는 것은 다른 사이트의 틀에는 진짜로 눌린다. 그 틀에는 가로채는 것이 없다
+    await this.pass(() => this.hovered(), async () => {
+      await this.page.mouse.down();
+      await this.page.mouse.up();
+    });
+  }
+
+  /** 누를 자리에 커서를 올려 두고, 그대로 누르면 이 요소가 받을 때까지 기다린다. 커서가 닿자 화면이 그 자리에 다른 틀을 옮겨 놓을 수 있어 올린 뒤에 다시 본다 */
+  private async hovered(): Promise<void> {
+    for (const state of ['visible', 'enabled', 'stable'] as const) await this.ready(() => this.el.waitForElementState(state, this.limits()), 'not_ready');
+    await this.ready(() => this.el.scrollIntoViewIfNeeded(this.limits()), 'not_ready');
+    for (const until = Date.now() + READY_MS; ; await new Promise((r) => setTimeout(r, 50))) {
+      this.assertGoing();
+      const at = await this.point();
+      if (await this.receives(at)) {
+        await this.page.mouse.move(at.x, at.y);
+        if (await this.receives(at)) return;
+      }
+      if (Date.now() > until) throw new EngineError('not_ready');
+    }
+  }
+
+  /** 그 자리를 누르면 이 요소나 그 안의 것이 받는지. 입력하면 안 되는 틀이 받으면 던진다 */
+  private async receives(at: Point): Promise<boolean> {
+    const receiver = await frameAt(this.page.mainFrame(), at);
+    await this.assertListed!(receiver);
+    let inside: Frame | null = receiver;
+    while (inside && inside !== this.frame) inside = inside.parentFrame();
+    const box = await this.el.boundingBox();
+    if (!inside || !box) return false;
+    return this.el.evaluate((el, by) => {
+      const r = el.getBoundingClientRect();
+      const [x, y] = [r.left + by.x * r.width, r.top + by.y * r.height];
+      for (let node: Element = el; ;) {
+        const root = node.getRootNode() as Document | ShadowRoot;
+        if (!node.contains(root.elementFromPoint(x, y))) return false;
+        if (!(root instanceof ShadowRoot)) return true;
+        node = root.host;
+      }
+    }, { x: (at.x - box.x) / box.width, y: (at.y - box.y) / box.height });
+  }
+
+  /** 글쇠는 고른 요소가 아니라 초점이 있는 틀이 받는다 */
+  private async assertFocusListed(): Promise<void> {
+    if (this.assertListed) await this.assertListed(await focusedFrame(this.page.mainFrame()));
   }
 
   async fill(text: string): Promise<PerformResult> {
@@ -180,6 +258,7 @@ export class Input {
     });
     for (;;) {
       await this.pass(() => this.ready(() => this.el.waitForElementState('enabled', this.limits()), 'not_ready'), () => this.el.focus());
+      await this.assertFocusListed();
       try {
         this.o.beforeInput(frameAddress(this.frame));
       } catch (e) {
@@ -240,21 +319,31 @@ export class Input {
   }
 
   /** 누를 자리. 보이고, 켜져 있고, 움직임이 멎고, 다른 것에 가려지지 않을 때까지 기다린다 */
-  private async clickPoint(): Promise<{ x: number; y: number }> {
+  private async clickPoint(): Promise<Point> {
     await this.ready(() => this.el.waitForElementState('visible', this.limits()), 'not_ready');
     await this.ready(() => this.el.scrollIntoViewIfNeeded(this.limits()), 'not_ready');
-    // 여러 줄로 나뉜 링크는 전체의 가운데가 빈 곳일 수 있어 첫 조각의 가운데를 누른다
-    const offset = await this.el.evaluate((el) => {
+    const offset = await this.offset();
+    const position = { x: offset.x - offset.left, y: offset.y - offset.top };
+    await this.ready(() => this.el.click({ trial: true, position, ...this.limits() }), 'not_ready');
+    return this.point(offset);
+  }
+
+  /** 요소의 어디를 누를지. 여러 줄로 나뉜 링크는 전체의 가운데가 빈 곳일 수 있어 첫 조각의 가운데를 누른다 */
+  private offset(): Promise<Point & { left: number; top: number }> {
+    return this.el.evaluate((el) => {
       const whole = el.getBoundingClientRect();
       const r = [...el.getClientRects()].find((x) => x.width > 0 && x.height > 0) ?? whole;
       const clamp = (a: number, b: number, max: number): number => (Math.max(a, 0) + Math.min(b, max)) / 2;
       return { x: clamp(r.left, r.right, innerWidth) - whole.left, y: clamp(r.top, r.bottom, innerHeight) - whole.top, left: el.clientLeft, top: el.clientTop };
     });
-    const position = { x: offset.x - offset.left, y: offset.y - offset.top };
-    await this.ready(() => this.el.click({ trial: true, position, ...this.limits() }), 'not_ready');
+  }
+
+  /** 그 자리의 창에서의 좌표 */
+  private async point(offset?: Point): Promise<Point> {
+    const by = offset ?? await this.offset();
     const box = await this.el.boundingBox();
     if (!box) throw new EngineError('not_ready');
-    return { x: box.x + offset.x, y: box.y + offset.y };
+    return { x: box.x + by.x, y: box.y + by.y };
   }
 
   /** 기다리는 도중에 멈추면 바로 그만둔다 */
@@ -300,6 +389,8 @@ export class Input {
       ok = await (await frame.frameElement()).evaluate(focused as (el: Node) => boolean);
     }
     if (!ok) throw new EngineError('focus_moved');
+    // 품은 칸이면 안쪽의 틀에 초점이 있어도 위에서 맞다고 한다
+    await this.assertFocusListed();
   }
 }
 

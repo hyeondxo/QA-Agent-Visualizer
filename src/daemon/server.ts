@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { runDir } from '../core/paths.js';
 import { SecretUnavailableError } from '../core/redact.js';
 import type { ActionRequest, RunConfig, Verdict } from '../core/types.js';
+import { version } from '../core/version.js';
 import { agentAllowed, newToken, trustedOrigin, uiAllowed } from './auth.js';
 import { AgentError, bad } from './errors.js';
 import type { RunHost } from './host.js';
@@ -119,7 +120,7 @@ export async function startServer(o: ServerOptions): Promise<Server> {
   const hold = (body: Body): number => Math.min((body.timeoutMs as number | undefined) ?? holdMs, holdMs);
 
   const agent: Record<string, Route> = {
-    'GET ping': { run: () => ({ pid: process.pid }) },
+    'GET ping': { run: () => ({ pid: process.pid, version: version() }) },
     'GET status': { run: () => host!.current()?.status() ?? null },
     'GET report': { run: () => run().report() },
     'POST panel': { shape: {}, run: async () => (await host!.openPanel(), { opened: true }) },
@@ -169,8 +170,8 @@ export async function startServer(o: ServerOptions): Promise<Server> {
       run: async (b) => {
         const current = run();
         current.agentDone(b.note as string | undefined);
-        const { finalized } = await current.waitFinalized(hold(b));
-        return finalized ? { status: 'finalized', ...(await current.report()) } : { status: 'waiting' };
+        const { finalized, closed } = await current.waitFinalized(hold(b));
+        return finalized || closed ? { status: finalized ? 'finalized' : 'closed', ...(await current.report()) } : { status: 'waiting' };
       },
     },
   };

@@ -29,6 +29,11 @@ const RESET_HALFWAY = '손댄 뒤 계획이 바뀌고 다시 돌리지 않음';
 const otherPlan = (before: RunResult): string => `앞 주행과 확인 방법이 다름. 앞 결과는 ${BOARD[before].text}`;
 const OTHER_THAN_FAILED = '실패했을 때와 확인 방법이 다름';
 const OTHER_TITLE = '앞 주행과 제목이 다름';
+const UNTOUCHED = '가장 최근 주행의 계획에 있었으나 손대지 않음';
+const ALONE_LATER = '그 뒤 무인으로 돎. 판단하지 않아 사람이 판단한 결과를 둠';
+const FAILED_BY_PERSON = '사람 주행에서는 실패';
+/** 케이스의 이름이 있어도 돌린 것으로 치지 않는 사건 */
+const NOT_TOUCHING: readonly string[] = ['case_ended', 'human_absent', 'secret_refused'];
 
 interface CaseDigest {
   id: string;
@@ -56,6 +61,8 @@ export interface RunDigest {
   unattended?: true;
   /** 이 주행에서 돌린 케이스. 도는 주행이면 비어 있다 */
   cases: CaseDigest[];
+  /** 마지막 계획에 있었으나 액션, 확인, 표시가 하나도 없는 케이스. 돌린 것이 아니므로 앞 주행의 결과를 덮지 않는다 */
+  untouched: string[];
 }
 
 /** 기록의 모양이 틀리면 던진다. 믿을 수 없는 기록 하나가 화면 전체를 막거나 다른 글로 보이지 않게 한다 */
@@ -102,7 +109,7 @@ function touchedIn(events: RunEvent[]): Map<string, Touched> {
     }
     if (e.type === 'action_requested') actions.set(e.actionId, cases.get(e.request.caseId));
     const c = e.type === 'action_requested' || e.type === 'action_done' ? actions.get(e.actionId) : 'caseId' in e && e.caseId !== undefined ? cases.get(e.caseId) : undefined;
-    if (!c) continue;
+    if (!c || NOT_TOUCHING.includes(e.type)) continue;
     const t: Touched = { title: c.plan.title, failedPlans: touched.get(c.plan.id)?.failedPlans ?? new Set() };
     touched.set(c.plan.id, t);
     const actionFailed = e.type === 'action_done' && !e.ok;
@@ -123,15 +130,19 @@ export function digestOf(view: RunView, events: RunEvent[]): RunDigest {
   const touched = touchedIn(events);
   const failNotes = (id: string, why: string): string[] => [why, ...(view.priorFailures.every((f) => f.caseId !== id || f.passedLater) ? [PASSED_LATER] : [])];
   const cases: CaseDigest[] = [];
+  const untouched: string[] = [];
   if (COUNTED.includes(phase)) {
     for (const c of view.cases) {
       const { id, title } = c;
       const before = failed.has(id);
       const plan = planPrint(c);
-      if (c.result === 'waiting' || c.result === 'running') {
-        // 손대기 전에 멈췄으면 돌리지 않은 것이다. 다만 앞선 계획에서 손댔으면 앞 주행의 결과로 돌아가지 않는다
+      if (!before && !touched.has(id)) {
+        // 다 돌았다고 했어도 손대지 않았으면 돌리지 않은 것이다
+        untouched.push(id);
+      } else if (c.result === 'waiting' || c.result === 'running') {
+        // 다만 앞선 계획에서 손댔으면 앞 주행의 결과로 돌아가지 않는다
         if (before) cases.push({ id, title, result: 'fail', notes: failNotes(id, RESET_FAILED), plan });
-        else if (touched.has(id)) cases.push({ id, title, result: 'unchecked', notes: [RESET_HALFWAY], plan });
+        else cases.push({ id, title, result: 'unchecked', notes: [RESET_HALFWAY], plan });
       } else {
         cases.push({ id, title, result: c.result, notes: [...passNotes(c), ...(before ? [FAILED_BEFORE] : [])], plan });
       }
@@ -149,7 +160,7 @@ export function digestOf(view: RunView, events: RunEvent[]): RunDigest {
   const approved = view.approvedRevision > 0;
   const coverage = config.coverage === undefined ? undefined : parseCoverage(config.coverage);
   return {
-    runId, name: config.name, startedAt: at, phase, hosts: [...new Set(config.hosts)].sort(), approved, cases,
+    runId, name: config.name, startedAt: at, phase, hosts: [...new Set(config.hosts)].sort(), approved, cases, untouched,
     ...(config.unattended ? { unattended: true as const } : {}),
     ...(coverage && approved ? { coverage } : {}), // 승인되지 않은 목록은 쓰지 않는다. 요약은 메모리에 남으므로 싣지 않는다
   };
@@ -176,6 +187,8 @@ export interface BoardRow {
   flagged: boolean;
   /** 앞서 승인한 목록에는 있었음 */
   dropped?: true;
+  /** 사람이 승인한 마지막 주행에서는 실패했고, 그 뒤의 결과는 무인 주행의 것임 */
+  failedByPerson?: true;
   last?: RunRef & { name: string };
   /** 오래된 것부터. changed는 바로 앞에 돌린 것과 할 일이나 기대 결과가 다름, failedWithin은 그 주행의 앞선 계획에서 실패했음 */
   history: (RunRef & { result: RunResult; changed?: true; failedWithin?: true })[];
@@ -228,12 +241,30 @@ export interface Digests {
   older: number;
 }
 
-/** 케이스마다 가장 최근 결과를 보아 실패인 것의 수 */
-const failedIn = (runs: RunDigest[]): number => {
-  const latest = new Map<string, RunResult>();
-  for (const c of runs.flatMap((r) => r.cases)) if (!latest.has(c.id)) latest.set(c.id, c.result);
-  return [...latest.values()].filter((r) => r === 'fail').length;
-};
+interface Did {
+  run: RunDigest;
+  c: CaseDigest;
+}
+
+/** 케이스마다 돌린 기록. 새것이 앞이다 */
+function didIn(runs: RunDigest[]): Map<string, Did[]> {
+  const did = new Map<string, Did[]>();
+  for (const run of runs) for (const c of run.cases) did.set(c.id, [...(did.get(c.id) ?? []), { run, c }]);
+  return did;
+}
+
+/** 최근 결과의 자리. 무인 주행의 판단 대기는 아무도 판단하지 않으므로, 그것들 바로 앞에 같은 계획을 사람이 판단한 결과가 있으면 그것을 둔다 */
+function latestAt(all: Did[]): number {
+  const at = all.findIndex((d) => !d.run.unattended || d.c.result !== 'needs_human');
+  const judged = all[at];
+  return judged && !judged.run.unattended && judged.c.plan === all[0]!.c.plan && (judged.c.result === 'pass' || judged.c.result === 'fail') ? at : 0;
+}
+
+/** 사람이 승인한 마지막 주행에서 실패했는지. 무인 주행의 통과로는 풀리지 않는다 */
+const failedByPerson = (all: Did[]): boolean => all.find((d) => !d.run.unattended)?.c.result === 'fail';
+
+/** 실패로 셀 케이스의 수 */
+const failedIn = (runs: RunDigest[]): number => [...didIn(runs).values()].filter((all) => all[latestAt(all)]!.c.result === 'fail' || failedByPerson(all)).length;
 
 /** 그 이름으로 승인한 목록들. 새것이 앞이다. 사람이 승인한 것이 하나라도 있으면 무인 주행의 것은 뺀다 */
 function approvedLists(runs: RunDigest[], name: string): { run: RunDigest; list: CoverageList }[] {
@@ -257,15 +288,20 @@ export async function buildBoard({ runs, unread, older }: Digests, current: stri
     const { coverage, hosts } = group[0]!;
     const lists = coverage ? approvedLists(group, coverage.name) : [];
     const latest = lists[0];
-    const did = new Map<string, { run: RunDigest; c: CaseDigest }[]>();
-    for (const run of group.filter(counted)) for (const c of run.cases) did.set(c.id, [...(did.get(c.id) ?? []), { run, c }]);
+    const ran = group.filter(counted);
+    const did = didIn(ran);
     if (did.size === 0 && !latest) continue;
+    /** 그 케이스가 계획에 있던 가장 최근 주행에서 손대지 않았는지 */
+    const idleLast = new Map<string, boolean>();
+    for (const r of ran) for (const [ids, idle] of [[r.cases.map((c) => c.id), false], [r.untouched, true]] as const) for (const id of ids) if (!idleLast.has(id)) idleLast.set(id, idle);
 
     const rowOf = async (id: string, listed?: string): Promise<BoardRow> => {
       await breathe();
       const all = did.get(id) ?? [];
-      const last = all[0];
-      if (!last) return { id: safe(id), title: safe(listed!), result: 'none', notes: [], flagged: false, history: [] };
+      const at = all.length > 0 ? latestAt(all) : 0;
+      const last = all[at];
+      const untouched = idleLast.get(id) ? [UNTOUCHED] : [];
+      if (!last) return { id: safe(id), title: safe(listed!), result: 'none', notes: untouched, flagged: false, history: [] };
       const { run, c } = last;
       const canJudge = run.runId === current && run.phase !== 'finalized';
       // 계획에서 빠진 결과에는 견줄 계획이 없으므로, 견줄 수 있는 가장 가까운 앞 주행을 본다
@@ -274,21 +310,24 @@ export async function buildBoard({ runs, unread, older }: Digests, current: stri
         const before = all.slice(i + 1).find((h) => h.c.plan !== undefined)?.c.plan;
         return now !== undefined && before !== undefined && now !== before;
       };
-      const shown = all.slice(0, HISTORY).map((h) => h.c);
+      const shown = all.slice(at, at + HISTORY).map((h) => h.c);
       // 이 주행 안의 실패는 결과의 글에 이미 있으므로 앞 주행의 것만 본다
       const failure = shown.some((h, i) => i > 0 && h.failedPlans?.some((plan) => !shown.slice(0, i).some((x) => x.result === 'pass' && x.plan === plan)));
-      const before = changedAt(0) ? all[1]!.c.result : undefined;
+      const before = changedAt(at) ? all[at + 1]!.c.result : undefined;
+      const personFailed = c.result !== 'fail' && failedByPerson(all);
       const doubts = [
         ...c.notes,
         ...(before ? [otherPlan(before)] : []),
         ...(c.result === 'pass' && failure && before !== 'fail' ? [OTHER_THAN_FAILED] : []),
-        ...(listed === undefined && all[1] && all[1].c.title !== c.title ? [OTHER_TITLE] : []),
+        ...(listed === undefined && all[at + 1] && all[at + 1]!.c.title !== c.title ? [OTHER_TITLE] : []),
+        ...(personFailed ? [FAILED_BY_PERSON] : []),
       ];
       const renamed = listed !== undefined && listed !== c.title;
       return {
         id: safe(id), title: safe(listed ?? c.title), result: c.result, flagged: doubts.length > 0 || renamed,
         ...(renamed ? { runTitle: safe(c.title) } : {}),
-        notes: [...doubts, ...(c.result === 'needs_human' && !canJudge ? [run.unattended ? NOT_JUDGED : NO_MORE] : []), ...(run.phase === 'stopped' ? [STOPPED_RUN] : [])],
+        notes: [...doubts, ...(c.result === 'needs_human' && !canJudge ? [run.unattended ? NOT_JUDGED : NO_MORE] : []), ...(run.phase === 'stopped' ? [STOPPED_RUN] : []), ...(at > 0 ? [ALONE_LATER] : []), ...untouched],
+        ...(personFailed ? { failedByPerson: true as const } : {}),
         last: { ...ref(run), name: safe(run.name) },
         history: all.slice(0, HISTORY).map((h, i) => ({ ...ref(h.run), result: h.c.result, ...(changedAt(i) ? { changed: true as const } : {}), ...(h.c.notes.includes(FAILED_BEFORE) ? { failedWithin: true as const } : {}) })).reverse(),
       };
@@ -319,7 +358,7 @@ export async function buildBoard({ runs, unread, older }: Digests, current: stri
         ...(latest.run.unattended ? { unconfirmed: true as const } : {}),
         ...(newest!.unattended && !isDeepStrictEqual(newest!.coverage, latest.list) ? { ignoredList: true as const } : {}),
       } : { hosts: hosts.map(safe) }),
-      runs: group.filter(counted).length, total: rows.length, counts, areas, extra,
+      runs: ran.length, total: rows.length, counts, areas, extra,
       unattended: [...rows, ...extra].filter((r) => r.last?.unattended).length,
     });
   }

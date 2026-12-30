@@ -351,7 +351,7 @@ function ending(view: UiState): Section {
 function pinnedOf(view: UiState): Section[] {
   const { phase } = view;
   const planning = phase === 'awaiting_plan' || phase === 'awaiting_approval';
-  return [...(view.config.unattended ? [{ key: 'unattended', data: view.unconfirmedList, build: () => unattendedNote(view) as HTMLElement }] : []), heading(view.config.name, phase), ...(phase === 'finalized' || phase === 'stopped' ? [] : [controls(phase)]), ...(planning ? [] : [overview(view)])];
+  return [...(view.config.unattended ? [{ key: 'unattended', data: [view.unconfirmedList, view.secretsRefused], build: () => unattendedNote(view) as HTMLElement }] : []), heading(view.config.name, phase), ...(phase === 'finalized' || phase === 'stopped' ? [] : [controls(phase)]), ...(planning ? [] : [overview(view)])];
 }
 
 function sectionsOf(view: UiState): Section[] {
