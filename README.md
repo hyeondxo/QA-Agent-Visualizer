@@ -194,7 +194,7 @@ claude plugin install qav@qa-agent-visualizer
 
 ## 아직 없는 것
 
-- 실제 에이전트(Claude Code, Codex)가 지침을 따라 도는 것과 노션에 보고서를 적는 것의 확인. 지침과 포장은 있지만 아직 해 보지 않았습니다. 해 보는 순서는 [실제 에이전트로 확인하기](docs/verification/agent-pack.md)에 있습니다
+- 실제 에이전트(Claude Code, Codex)가 지침을 따라 도는 것과 노션에 보고서를 적는 것의 확인. 지침과 포장은 있지만 아직 해 보지 않았습니다. 해 보는 순서는 [실제 에이전트로 확인하기](docs/verification/agent-pack.md)에 있습니다. 실제로 움직이는 웹 앱(홀덤 게임)으로 해 보는 순서와 예시 계획서는 [홀덤 게임으로 시연하기](docs/demos/holdem.md)에 있습니다
 - Windows와 Linux에서의 확인
 
 ## 개발
