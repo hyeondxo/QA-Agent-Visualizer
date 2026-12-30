@@ -32,6 +32,17 @@ export function hostAllowed(url: string, patterns: string[], denyPorts: readonly
   });
 }
 
+/** http로도 비밀값을 넣을 수 있는, 이 컴퓨터를 가리키는 이름. 넓히면 비밀값이 나갈 수 있는 곳이 늘어난다 */
+const LOOPBACK = /^(127\.\d+\.\d+\.\d+|\[::1\]|(.+\.)?localhost)$/;
+/** 이 컴퓨터의 서버에 닿을 수 있는 나머지 표기. 0.0.0.0과 [::], 그리고 127.x.x.x나 0.0.0.0을 품은 IPv6 */
+const ALSO_HERE = /^(0\.0\.0\.0|\[::\]|\[::(ffff:)?7f[0-9a-f]{2}:[0-9a-f]{1,4}\]|\[::ffff:0:0\])$/;
+
+/** 이 컴퓨터를 가리키는 대상 주소인지. 같은 곳을 도는 주행을 알아보는 데만 쓰고, 비밀값을 넣을지는 이것으로 정하지 않는다 */
+export function pointsHere(host: string): boolean {
+  const h = host.toLowerCase().replace(/\.$/, '');
+  return LOOPBACK.test(h) || ALSO_HERE.test(h);
+}
+
 /**
  * 비밀값을 넣어도 되는 틀의 주소인지 본다. about:blank처럼 누가 그렸는지 알 수 없는 화면에는 넣지 않는다.
  * 이 컴퓨터 밖의 사이트는 https여야 한다. 포트는 가리지 않는다.
@@ -39,7 +50,7 @@ export function hostAllowed(url: string, patterns: string[], denyPorts: readonly
 export function secretAllowed(frameUrl: string, patterns: string[], denyPorts: readonly number[]): boolean {
   if (!URL.canParse(frameUrl)) return false;
   const { protocol, hostname } = new URL(frameUrl);
-  const local = /^(127\.\d+\.\d+\.\d+|\[::1\]|(.+\.)?localhost)$/.test(hostname);
+  const local = LOOPBACK.test(hostname);
   return (protocol === 'https:' || (protocol === 'http:' && local)) && hostAllowed(frameUrl, patterns, denyPorts);
 }
 

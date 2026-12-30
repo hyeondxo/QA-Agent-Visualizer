@@ -118,7 +118,7 @@ describe('승인 화면에 보낼 범위 목록', () => {
     expect(change).toEqual({
       since: '2026-01-01T01:00:00.000Z', added: [{ id: '3', title: '케이스 3' }], removed: [{ id: '4', title: '케이스 4' }],
       renamed: [{ id: '1', title: '새 제목', before: '케이스 1' }], unread: 1, older: 0, newer: 1,
-      others: [{ name: 'other', title: '목록 other', total: 1, fresh: true }], confirm: true,
+      others: [{ name: 'other', title: '목록 other', total: 1, failed: 0, fresh: true }], confirm: true,
     });
   });
 
@@ -142,7 +142,7 @@ describe('승인 화면에 보낼 범위 목록', () => {
     const s = await daemon();
     await s.agent('start', { config });
     await s.agent('plan', { plan });
-    await expect.poll(async () => (await state(s)).withoutList?.change).toMatchObject({ others: [{ name: 'maple', title: '목록 maple', total: 3, fresh: true }], confirm: true });
+    await expect.poll(async () => (await state(s)).withoutList?.change).toMatchObject({ others: [{ name: 'maple', title: '목록 maple', total: 3, failed: 0, fresh: true }], confirm: true });
     expect((await state(s)).coverage).toBeUndefined();
     await s.ui('approve', { revision: 1 });
     expect((await state(s)).withoutList).toBeUndefined();

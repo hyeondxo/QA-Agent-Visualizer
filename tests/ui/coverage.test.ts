@@ -104,7 +104,7 @@ describe('모아 보기', () => {
   it('돌리다가 계획에서 뺀 케이스의 기록은 그 액션을 연다', async () => {
     writeRun(ago(1), [...approve(planOf(kase('1'), kase('2'))), ...act('2'), ...approve(planOf(kase('1')), 2), ...did('1', 'pass'), ...DONE], { coverage });
     const { page } = await board();
-    expect(await row(page, '2').innerText()).toContain('돌리다가 계획에서 빠짐');
+    expect(await row(page, '2').innerText()).toContain('손댄 뒤 계획에서 빠짐');
     await row(page, '2').getByRole('button', { name: '기록 열기' }).click();
     await expect.poll(() => page.locator('.cases button[aria-current]').innerText()).toBe('빠진 케이스의 액션');
   });
@@ -135,6 +135,18 @@ describe('모아 보기', () => {
     expect(await row(page, '4').innerText()).toContain('액션 없이 통과');
     const outlined = (id: string) => row(page, id).locator('.dot').first().evaluate((d) => getComputedStyle(d).outlineStyle === 'solid');
     expect(await Promise.all(['1', '2', '3', '4'].map(outlined))).toEqual([true, false, true, true]);
+  });
+
+  it('주행 안에서 실패한 뒤 쉬운 계획으로 바꿔 통과한 결과는, 지난 결과에 실패가 있었다고 보인다', async () => {
+    const easy = kase('1', { title: '로그인', steps: ['쉬운 줄'] });
+    writeRun(ago(2), [...approve(planOf(kase('1', { title: '로그인' }))), ...did('1', 'fail'), ...approve(planOf(easy), 2), ...did('1', 'pass'), ...DONE], { coverage });
+    writeRun(ago(1), [...approve(planOf(easy)), ...did('1', 'pass'), ...DONE], { coverage });
+    const { page } = await board();
+    await shows(page, '통과 가운데 살펴볼 것 1개');
+    expect(await row(page, '1').innerText()).toContain('실패했을 때와 확인 방법이 다름');
+    const dots = row(page, '1').locator('.history button');
+    expect(await dots.evaluateAll((all) => all.map((b) => b.textContent))).toEqual(['✕✓', '✓']);
+    expect(await dots.first().getAttribute('aria-label')).toMatch(/통과, 그 주행의 앞선 계획에서 실패함$/);
   });
 
   it('기간을 고르면 그보다 오래된 결과를 흐리게 하고 글로 알리며, 맨 위에 그 수를 적는다', async () => {
@@ -355,7 +367,7 @@ describe('승인 화면의 테스트 범위 목록', () => {
     const s = await start(list);
     await s.submit(plan);
     await shows(s.page, '같은 대상 주소에, 지난번에 확인하지 않은 다른 이름의 목록 1개');
-    await shows(s.page, 'maple (케이스 5개)');
+    await shows(s.page, 'maple (케이스 5개, 실패 1)');
     expect(await off(s.page)).toBe(true);
     await press(s.page, name);
     await expect.poll(() => off(s.page)).toBe(false);
@@ -375,7 +387,7 @@ describe('승인 화면의 테스트 범위 목록', () => {
     await s.submit(plan);
     await shows(s.page, '같은 대상 주소에 다른 이름으로 승인한 목록 1개');
     await shows(s.page, '이번 결과는 그 범위에 들어가지 않고');
-    await shows(s.page, 'oak (케이스 2개)');
+    await shows(s.page, 'oak (케이스 2개, 실패 1)');
     await expect.poll(() => approveButton(s.page).isEnabled()).toBe(true);
     expect(await s.page.getByRole('button', { name: /확인했습니다/ }).count()).toBe(0);
     await approveButton(s.page).click();
