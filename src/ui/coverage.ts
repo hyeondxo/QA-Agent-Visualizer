@@ -44,8 +44,8 @@ function rowOf(r: BoardRow, key: string): HTMLElement {
       r.runTitle !== undefined && fold(`${key}-run-title`, '주행에서의 제목이 다름', () => [long(`${key}-run-title-text`, r.runTitle!)])),
     el('td', {}, last ? el('span', { class: 'time' }, when(last.startedAt)) : '없음', aged(r) && el('p', {}, `${days}일보다 오래됨`), last && el('p', {}, long(`${key}-run`, last.name))),
     el('td', {}, el('span', { class: 'history' }, ...r.history.flatMap((h, i): Child[] => {
-      const name = `${when(h.startedAt)} ${BOARD[h.result].text}${h.changed ? ', 계획이 바뀜' : ''}`;
-      const go = button([spot(h.result)], openRun(h), { key: `${key}-history-${i}`, name });
+      const name = `${when(h.startedAt)} ${BOARD[h.result].text}${h.failedWithin ? ', 그 주행의 앞선 계획에서 실패함' : ''}${h.changed ? ', 계획이 바뀜' : ''}`;
+      const go = button([h.failedWithin && spot('fail'), spot(h.result)], openRun(h), { key: `${key}-history-${i}`, name });
       return [h.changed && el('span', { class: 'changed', role: 'img', 'aria-label': '계획이 바뀜' }), go];
     }))),
     el('td', {}, last && button('기록 열기', openRun(last), { key: `${key}-open`, class: 'small' })));

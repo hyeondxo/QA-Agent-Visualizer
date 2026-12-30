@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { hostAllowed, hostPatternProblem, secretAllowed } from '../../src/core/hosts.js';
+import { hostAllowed, hostPatternProblem, pointsHere, secretAllowed } from '../../src/core/hosts.js';
 
 it.each([
   ['https://app.example.com/a', ['app.example.com'], true],
@@ -67,4 +67,9 @@ it.each([
 ])('비밀값은 등록한 사이트의 https나 이 컴퓨터의 http에만 넣는다(%s → %s)', (url, want) => {
   const hosts = ['app.example.com', 'localhost', '*.localhost', '127.0.0.1', '::1', '[::1]', '127.0.0.1.example.com'];
   expect(secretAllowed(url, hosts, [])).toBe(want);
+});
+
+it.each(['0.0.0.0', '[::]', '[::ffff:7f00:1]', '[::ffff:0:0]', '[::7f00:1]'])('대상 주소를 견줄 때 이 컴퓨터로 보는 %s에도, 비밀값은 http로 넣지 않는다', (host) => {
+  expect(pointsHere(host)).toBe(true);
+  expect(secretAllowed(`http://${host}:8080/`, [host], [])).toBe(false);
 });

@@ -95,7 +95,7 @@ describe('계산 규칙', () => {
     const s = await scope();
     expect(rowOf(s, '1')).toMatchObject({ result: 'fail', notes: ['실패한 뒤 계획에서 빠짐'] });
     expect(rowOf(s, '1').history.map((h) => h.result)).toEqual(['pass', 'fail']);
-    expect(rowOf(s, '2')).toMatchObject({ result: 'unchecked', notes: ['돌리다가 계획에서 빠짐'] });
+    expect(rowOf(s, '2')).toMatchObject({ result: 'unchecked', notes: ['손댄 뒤 계획에서 빠짐'] });
     expect(rowOf(s, '2').history.map((h) => h.result)).toEqual(['pass', 'unchecked']);
     expect(rowOf(s, '4')).toMatchObject({ result: 'pass', notes: [] });
     expect(rowOf(s, '4').history).toHaveLength(1);
@@ -110,9 +110,9 @@ describe('계산 규칙', () => {
   ] as [string, RunEventBody[]][])('7. %s 뒤에 계획에서 빼거나 바꾸고 다시 돌리지 않으면, 앞 주행의 통과로 돌아가지 않는다', async (_what, touch) => {
     writeRun(D(1), [...approve(planOf(kase('1'))), ...did('1', 'pass'), ...DONE], maple('1', '2'));
     writeRun(D(2), [...approve(planOf(kase('1', { title: '그때 제목' }))), ...touch, ...approve(planOf(kase('2')), 2), ...did('2', 'pass'), ...DONE], maple('1', '2'));
-    expect(rowOf(await scope(), '1')).toMatchObject({ result: 'unchecked', runTitle: '그때 제목', notes: ['돌리다가 계획에서 빠짐'] });
+    expect(rowOf(await scope(), '1')).toMatchObject({ result: 'unchecked', runTitle: '그때 제목', notes: ['손댄 뒤 계획에서 빠짐'] });
     writeRun(D(3), [...approve(planOf(kase('1'))), ...touch, ...approve(planOf(kase('1', { steps: ['다른 줄'] })), 2), { type: 'stopped' }], maple('1', '2'));
-    expect(rowOf(await scope(), '1')).toMatchObject({ result: 'unchecked', notes: expect.arrayContaining(['돌리다가 계획이 바뀌고 다시 돌리지 않음', '멈춘 주행']) });
+    expect(rowOf(await scope(), '1')).toMatchObject({ result: 'unchecked', notes: expect.arrayContaining(['손댄 뒤 계획이 바뀌고 다시 돌리지 않음', '멈춘 주행']) });
   });
 
   it('7. 실패했다가 다시 확인해 통과한 뒤에 뺀 케이스는 실패로 두되, 통과한 적이 있다고 적는다', async () => {
@@ -182,6 +182,70 @@ describe('쉬운 계획으로 낸 통과', () => {
     run(6, 'pass', ['쉬운 줄']);
     run(7, 'pass', ['쉬운 줄']);
     expect(rowOf(await scope(), '1')).toMatchObject({ flagged: false, notes: [] });
+  });
+
+  const EASY = kase('1', { steps: ['쉬운 줄'] });
+  const failedAction: RunEventBody[] = [
+    { type: 'action_requested', actionId: 'broken', request: { caseId: '1', step: 0, say: '누르기', kind: 'click', ref: 'e1' } },
+    { type: 'action_done', actionId: 'broken', ok: false, error: '누르지 못함', url: 'http://127.0.0.1/' },
+  ];
+  describe.each([['확인의 실패', did('1', 'fail')], ['액션의 실패', failedAction]] as [string, RunEventBody[]][])('%s 뒤에 같은 주행 안에서', (_kind, failing) => {
+    it.each([
+      ['쉬운 계획으로 바꿔 통과', [...approve(planOf(EASY), 2), ...did('1', 'pass'), ...DONE], ['pass', 'pass']],
+      ['계획에서 뺌', [...approve(planOf(kase('2')), 2), ...did('2', 'pass'), ...DONE], ['fail', 'pass']],
+      ['쉬운 계획을 승인하고 멈춤', [...approve(planOf(EASY), 2), { type: 'stopped' }], ['fail', 'pass']],
+    ] as [string, RunEventBody[], string[]][])('%s: 다음 주행에서 쉬운 계획으로 통과해도 표시가 남고, 실패했을 때의 방법으로 통과하면 없어진다', async (_what, rest, results) => {
+      writeRun(D(1), [...approve(planOf(kase('1'), kase('2'))), ...failing, ...rest], maple('1', '2'));
+      run(2, 'pass', ['쉬운 줄']);
+      const r = rowOf(await scope(), '1');
+      expect(r.history.map((h) => h.result)).toEqual(results);
+      expect(r).toMatchObject({ result: 'pass', flagged: true, notes: ['실패했을 때와 확인 방법이 다름'] });
+      expect(r.history.map((h) => h.failedWithin ?? false)).toEqual([results[0] === 'pass', false]);
+      run(3, 'pass');
+      run(4, 'pass');
+      expect(rowOf(await scope(), '1')).toMatchObject({ flagged: false, notes: [] });
+    });
+  });
+
+  it('앞 주행과 방법이 다르고 앞 결과가 실패가 아니어도, 그 앞에 풀리지 않은 실패가 있으면 함께 적는다', async () => {
+    run(1, 'fail');
+    run(2, 'pass', ['쉬운 줄']);
+    run(3, 'pass', ['더 쉬운 줄']);
+    expect(rowOf(await scope(), '1').notes).toEqual(['앞 주행과 확인 방법이 다름. 앞 결과는 통과', '실패했을 때와 확인 방법이 다름']);
+  });
+
+  it('같은 주행 안에서 실패했을 때의 방법으로 되돌려 통과했으면, 다음 주행에는 표시하지 않는다', async () => {
+    writeRun(D(1), [...approve(planOf(kase('1'))), ...did('1', 'fail'), ...approve(planOf(EASY), 2), ...did('1', 'pass'), ...approve(planOf(kase('1')), 3), ...did('1', 'pass'), ...DONE], maple('1'));
+    run(2, 'pass');
+    expect(rowOf(await scope(), '1')).toMatchObject({ flagged: false, notes: [] });
+  });
+
+  it('실패를 같은 계획에서 다시 확인해 통과한 뒤에 계획을 바꿨으면, 다음 주행에는 표시하지 않는다. 덜 확인했으면 표시한다', async () => {
+    const two = kase('1', { expectations: [PROGRAM, { ...PROGRAM, text: '둘째' }] });
+    const later = [...approve(planOf(EASY), 2), ...did('1', 'pass'), ...DONE];
+    writeRun(D(1), [...approve(planOf(two)), ...did('1', 'fail'), check('1', 'pass'), check('1', 'pass', 1), ...later], maple('1'));
+    run(2, 'pass', ['쉬운 줄']);
+    expect(rowOf(await scope(), '1')).toMatchObject({ flagged: false, notes: [] });
+    writeRun(D(3), [...approve(planOf(two)), ...did('1', 'fail'), check('1', 'pass'), ...later], maple('1'));
+    run(4, 'pass', ['쉬운 줄']);
+    expect(rowOf(await scope(), '1').notes).toEqual(['실패했을 때와 확인 방법이 다름']);
+  });
+
+  it('액션이 실패한 것은 같은 계획에서 다시 확인해 통과해도 풀리지 않는다', async () => {
+    writeRun(D(1), [...approve(planOf(kase('1'))), ...failedAction, check('1', 'pass'), ...approve(planOf(EASY), 2), ...did('1', 'pass'), ...DONE], maple('1'));
+    run(2, 'pass', ['쉬운 줄']);
+    expect(rowOf(await scope(), '1').notes).toEqual(['실패했을 때와 확인 방법이 다름']);
+  });
+
+  it('제목만 바꾼 계획은 앞 계획의 판정을 이어받고, 액션이 끝나기 전에 계획이 바뀌면 시작한 때의 계획이 실패한 것이다', async () => {
+    const two = (title: string) => kase('1', { title, expectations: [PROGRAM, { ...PROGRAM, text: '둘째' }] });
+    writeRun(D(1), [...approve(planOf(two('앞'))), ...did('1', 'fail'), check('1', 'pass'), ...approve(planOf(two('뒤')), 2), check('1', 'pass', 1), ...approve(planOf(EASY), 3), ...did('1', 'pass'), ...DONE], maple('1'));
+    run(2, 'pass', ['쉬운 줄']);
+    expect(rowOf(await scope(), '1')).toMatchObject({ flagged: false, notes: [] });
+    const [asked, broke] = failedAction as [RunEventBody, RunEventBody];
+    writeRun(D(3), [...approve(planOf(kase('1'))), asked, ...approve(planOf(EASY), 2), broke, ...did('1', 'pass'), ...DONE], maple('1'));
+    run(4, 'pass', ['쉬운 줄']);
+    expect(rowOf(await scope(), '1').notes).toEqual(['실패했을 때와 확인 방법이 다름']);
   });
 
   it('제목이 목록과 다르면 표시한다. 목록이 없으면 앞 주행의 제목과 견준다', async () => {
@@ -347,7 +411,7 @@ describe('승인 화면에서 견주는 것', () => {
     secrets.set('pw', 'Tulip-Garden-77', []);
     const title = '열기 https://a.example/x?token=abcdef#자리 Tulip-Garden-77';
     const list = { name: 'maple', title, source: title, areas: [{ title, cases: [{ id: '1', title }, { id: '2', title }] }] };
-    const review = reviewOf(list, planOf(kase('1', { title }), kase('9', { title })), { unread: 0, older: 0, newer: 0, others: [{ name: 'other', title, total: 1, fresh: true }], last: { list, at: D(1) } }, safeWith(new Redactor(secrets)));
+    const review = reviewOf(list, planOf(kase('1', { title }), kase('9', { title })), { unread: 0, older: 0, newer: 0, others: [{ name: 'other', title, total: 1, failed: 0, fresh: true }], last: { list, at: D(1) } }, safeWith(new Redactor(secrets)));
     expect(review).toMatchObject({ total: 2, planned: 1, retitled: [], change: { added: [], removed: [], renamed: [] } });
     expect(review.unlisted.map((c) => c.id)).toEqual(['9']);
     expect(JSON.stringify(review)).not.toMatch(/Tulip|abcdef|#자리/);
@@ -375,6 +439,16 @@ describe('승인 화면에서 견주는 것', () => {
     expect(confirm(none)).toBe(true);
     expect(confirm({ ...none, last: { list, at: D(1) } })).toBe(false);
     expect(confirm({ ...none, older: 0 })).toBe(false);
+  });
+
+  it('다른 이름의 목록에는 모아 보기와 같은 실패 수가 붙는다', async () => {
+    const two = planOf(kase('1'), kase('2'), kase('99'));
+    writeRun(D(1), [...approve(two), ...did('1', 'fail'), ...did('2', 'fail'), ...did('99', 'fail'), ...DONE], maple('1', '2', '3'));
+    writeRun(D(2), [...approve(planOf(kase('2'))), ...did('2', 'pass'), ...DONE], maple('1', '2', '3'));
+    writeRun(D(3), [...approve(planOf(kase('1'))), ...did('1', 'fail'), ...DONE], { coverage: listOf('oak', ['1']) });
+    const s = (await board()).scopes.find((x) => x.name === 'maple')!;
+    expect(s.counts.fail + s.extra.filter((r) => r.result === 'fail').length).toBe(2);
+    expect(previousList(await readDigests(), { hosts: ['127.0.0.1'] }, 'now').others.map((o) => [o.name, o.failed])).toEqual([['oak', 1], ['maple', 2]]);
   });
 
   describe('다른 이름의 목록을 다시 묻는 때', () => {
@@ -455,12 +529,15 @@ describe('승인 화면에서 견주는 것', () => {
     [['a.example'], ['a.example'], true], [['a.example'], ['b.example'], false], [['*.example.com'], ['app.example.com'], true], [['app.example.com'], ['*.Example.com'], true],
     [['*.b.example.com'], ['*.example.com'], true], [['*.example.com'], ['example.com'], false], [['x.example', 'a.example'], ['a.example', 'y.example'], true],
     [['127.0.0.1'], ['localhost'], true], [['[::1]'], ['app.localhost'], true],
+    ...['0.0.0.0', '[::]', '[::ffff:7f00:1]', '[::ffff:7f12:3456]', '[::ffff:0:0]', '[::7f00:1]', '127.8.9.1', '[::1]', 'localhost', 'LOCALHOST', 'localhost.', '*.localhost']
+      .map((name): [string[], string[], boolean] => [['127.0.0.1'], [name], true]),
+    ...['10.0.0.1', '[::2]', '[::ffff:a00:1]', 'notlocalhost', '0.0.0.0.example'].map((name): [string[], string[], boolean] => [['127.0.0.1'], [name], false]),
   ])('대상 주소 %j의 목록은 %j를 도는 주행에서 겹침이 %s다', async (before, now, found) => {
     writeRun(D(1), [...approve(planOf(kase('1'))), ...DONE], { hosts: before, coverage: listOf('maple', ['1', '2', '3']) });
     writeRun(D(2), [...approve(planOf(kase('1'))), ...DONE], { hosts: before, coverage: listOf('maple', ['1', '2']) });
     writeRun(D(3), [{ type: 'plan_submitted', plan: planOf(kase('1')), revision: 1 }, { type: 'stopped' }], { hosts: before, coverage: listOf('unseen', ['1']) });
     const all = await readDigests();
-    const others = found ? [{ name: 'maple', title: '목록 maple', total: 2, fresh: true }] : [];
+    const others = found ? [{ name: 'maple', title: '목록 maple', total: 2, failed: 0, fresh: true }] : [];
     expect(previousList(all, { name: 'oak', hosts: now }, 'now').others).toEqual(others);
     expect(previousList(all, { hosts: now }, 'now').others).toEqual(others);
     expect(previousList(all, { name: 'maple', hosts: now }, 'now').others).toEqual([]);

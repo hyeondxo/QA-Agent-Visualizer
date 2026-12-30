@@ -99,7 +99,7 @@ function coverageBox(c: CoverageReview | undefined, without: WithoutList | undef
         : `견준 주행보다 새로운, 읽지 못한 주행 ${newer}개가 있습니다. 더 최근에 승인한 목록이 있었을 수 있습니다`),
       others.length > 0 && el('div', {},
         el('p', fresh.length > 0 ? { class: 'warn' } : {}, `같은 대상 주소에${fresh.length > 0 ? ', 지난번에 확인하지 않은 다른 이름의' : ' 다른 이름으로 승인한'} 목록 ${told.length}개가 있습니다. 이번 결과는 그 범위에 들어가지 않고, 그 범위의 실패와 안 돌린 케이스는 그대로 남습니다`),
-        el('ul', {}, ...told.map((o, i) => el('li', {}, `${o.name} (케이스 ${o.total}개) `, long(`list-other-${i}`, o.title))))),
+        el('ul', {}, ...told.map((o, i) => el('li', {}, `${o.name} (케이스 ${o.total}개${o.failed > 0 ? `, 실패 ${o.failed}` : ''}) `, long(`list-other-${i}`, o.title))))),
       cases('list-removed', '뺀 케이스', removed), cases('list-renamed', '제목이 바뀐 케이스', renamed), cases('list-added', '더한 케이스', added),
       c && since !== undefined && !missed && added.length + removed.length + renamed.length === 0 && el('p', {}, '케이스는 지난번에 승인한 목록과 같습니다'),
       !missed && unread + older > 0 && el('p', { class: 'hint' }, `읽지 못한 주행 ${unread}개와 더 오래되어 보지 않은 주행 ${older}개는 견주지 못했습니다.`),
