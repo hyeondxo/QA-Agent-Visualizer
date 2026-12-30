@@ -92,7 +92,7 @@ describe('명령의 모양', () => {
   it('사람용 명령은 표준 입력이 터미널이 아니면 모두 거절한다', async () => {
     const s = await daemon();
     const secrets = new MemorySecretStore();
-    const args: Record<string, string[]> = { 'secret set': ['x', '--host', 'example.com'], 'secret rm': ['x'], 'profile reset': ['default'] };
+    const args: Record<string, string[]> = { 'secret set': ['x', '--host', 'example.com'], 'secret rm': ['x'], 'profile reset': ['default'], unattended: ['off'] };
     for (const c of HUMAN_COMMANDS) {
       expect((await qav([...c.name.split(' '), ...(args[c.name] ?? [])], { secrets })).body, c.name).toMatchObject({ code: 'not_terminal' });
     }
@@ -175,6 +175,56 @@ describe('주행 한 바퀴', () => {
     expect((await qav(['act', 'click', '--case', '1', '--step', '3', '--say', 'x', '--ref', 'e1'])).body).toMatchObject({ code: 'bad_request' });
     expect((await qav(['act', 'click', '--case', '1', '--unplanned', '안내 창이 떠서', '--say', '닫기', '--ref', 'e1'])).code).toBe(0);
     expect(s.engine().inputs[1]).toMatchObject({ step: null, unplannedReason: '안내 창이 떠서' });
+  });
+});
+
+describe('사람 없이 도는 주행', () => {
+  const ALONE = [...START, '--unattended'];
+
+  it('승인과 마무리를 기다리지 않고 끝까지 돌고, 답마다 무인 주행임이 있다', async () => {
+    const s = await daemon();
+    expect((await qav([...ALONE, '--headless'])).code).toBe(0);
+    expect(s.d.host.current()!.view().config).toMatchObject({ unattended: true, headless: true });
+    await qav(['plan', 'submit', planFile()]);
+    expect((await qav(['plan', 'wait', '--timeout', '0'])).body).toEqual({ status: 'approved' });
+    expect((await qav(CLICK)).code).toBe(0);
+    expect((await qav([...FILL, '--secret', 'qa-password'])).body).toMatchObject({ code: 'unattended' });
+    expect((await qav(['human', '눌러 주세요', '--timeout', '0'])).body).toEqual({ status: 'answered', outcome: 'absent' });
+    expect((await qav(['status'])).body).toMatchObject({ unattended: true });
+    expect((await qav(['done', '--timeout', '0'])).body).toMatchObject({ status: 'finalized', unattended: true });
+    expect((await qav(['report'])).body).toMatchObject({ phase: 'finalized', unattended: true });
+    expect((await qav(ALONE)).code).toBe(0);
+  });
+
+  it('울타리를 어기면 열지 않는다', async () => {
+    const s = await daemon();
+    const base = ['start', '--name', '연습', '--profile', 'default', '--unattended', '--hosts'];
+    for (const more of [['app.example.com'], ['127.0.0.1,app.example.com'], ['*.localhost'], ['127.0.0.1', '--upload-dir', tempDir()]]) {
+      expect((await qav([...base, ...more])).body, more.join(' ')).toMatchObject({ code: 'bad_request' });
+    }
+    expect((await qav([...START, '--headless'])).body).toMatchObject({ code: 'bad_request' });
+    expect(s.d.host.current()).toBeNull();
+  });
+
+  it('값 없는 옵션 뒤의 글을 값으로 삼지 않고, 두 번 적지 못한다', async () => {
+    await daemon();
+    expect((await qav([...ALONE, 'false'])).body).toMatchObject({ code: 'usage' });
+    expect((await qav([...ALONE, '--unattended'])).body).toMatchObject({ code: 'usage' });
+    const help = (await qav(['start', '--help'])).out.join('\n');
+    expect(help).toContain('[--unattended] [--headless]');
+  });
+
+  it('사람이 터미널에서 끄고 켠다. 도구가 꺼져 있어도 되고, 끌 때 도는 무인 주행이 있으면 알린다', async () => {
+    const human = (word: string) => qav(['unattended', word], { stdin: terminal().stdin });
+    expect((await human('off')).body).toEqual({ unattended: 'off' });
+    const s = await daemon();
+    expect((await qav(ALONE)).body).toMatchObject({ code: 'unattended', message: expect.stringContaining('꺼') });
+    expect((await human('maybe')).body).toMatchObject({ code: 'usage' });
+    expect((await human('on')).body).toEqual({ unattended: 'on' });
+    expect((await qav(ALONE)).code).toBe(0);
+    expect((await human('off')).body).toEqual({ unattended: 'off', running: true });
+    await s.ui('stop', {});
+    expect((await human('off')).body).toEqual({ unattended: 'off' });
   });
 });
 

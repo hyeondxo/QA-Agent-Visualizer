@@ -6,7 +6,7 @@ import type { ActionRequest, ProgramCheck } from '../core/types.js';
 import type { BrowserEngine, CheckResult, LaunchOptions, PerformOptions, PerformResult, Scene, SnapElement, Snapshot } from './engine.js';
 import { bounded, engineError, EngineError, StaleRefError, StoppedError } from './errors.js';
 import { NavigationGuard } from './guard.js';
-import { frameAllowed, Input, needsElement, whenAllowed } from './input.js';
+import { focusedFrame, frameAllowed, Input, needsElement, whenAllowed } from './input.js';
 import { drawOverlay, showOverlay } from './overlay.js';
 import { holdResize, setHold } from './hold.js';
 import { inPage, PAGE_ATTRS, PASSWORD_ATTR, REF_ATTR, SECRET_ATTR } from './page-script.js';
@@ -67,7 +67,7 @@ function matchesPattern(url: string, pattern: string): boolean {
 export class PlaywrightEngine implements BrowserEngine {
   private context: BrowserContext | undefined;
   private guard: NavigationGuard | undefined;
-  /** 파일을 넘겨도 되는 틀인지 */
+  /** 목록 안의 사이트가 그린 틀인지. 파일은 이런 틀에만 넘긴다 */
   private takesFiles: (frame: Frame) => Promise<boolean> = async () => false;
   private closing = false;
   /** 지금까지 막은 이동의 수 */
@@ -220,14 +220,19 @@ export class PlaywrightEngine implements BrowserEngine {
         return tab.bringToFront();
       });
     }
-    if (!needsElement(req)) return whenAllowed(o, here, nothing, () => page.keyboard.press(req.key!));
+    if (!needsElement(req)) return whenAllowed(o, here, async () => o.listedFramesOnly && this.assertListed(await focusedFrame(page.mainFrame())), () => page.keyboard.press(req.key!));
     const { el, frame } = await this.locate(req.ref!);
+    if (o.listedFramesOnly) await this.assertListed(frame);
     const input = new Input(page, frame, el, o, this.takesFiles);
     if (req.kind === 'click') return input.click();
     if (req.kind === 'fill') return input.fill(o.secret ?? req.text!);
     if (req.kind === 'select') return input.select(o.secret ?? req.text!);
     if (req.kind === 'upload') return input.upload(o.file!);
     return input.press(req.key!);
+  }
+
+  private async assertListed(frame: Frame): Promise<void> {
+    if (!(await this.takesFiles(frame))) throw new EngineError('outside');
   }
 
   private async goto(page: Page, url: string, signal: AbortSignal): Promise<void> {

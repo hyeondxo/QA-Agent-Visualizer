@@ -1,0 +1,404 @@
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { homeDir, runDir } from '../../src/core/paths.js';
+import { Redactor } from '../../src/core/redact.js';
+import { MemorySecretStore } from '../../src/core/secrets.js';
+import type { RunConfig, RunEvent, RunEventBody } from '../../src/core/types.js';
+import { setUnattended, unattendedOff } from '../../src/core/unattended.js';
+import { previousList, reviewOf, withoutListOf } from '../../src/daemon/coverage.js';
+import type { BoardRow, CoverageChange, Scope } from '../../src/daemon/coverage.js';
+import { RunHost } from '../../src/daemon/host.js';
+import { listRuns, MAX_SEEN, readBoard, readDigests } from '../../src/daemon/past.js';
+import { RunController } from '../../src/daemon/run.js';
+import { EngineError } from '../../src/engine/engine.js';
+import { FakeEngine } from '../../src/engine/fake.js';
+import { buildReport } from '../../src/report/build.js';
+import { approved, click, code, fillSecret, isolateHome, options, plan, SECRET, setup, tempDir } from './helpers.js';
+import { approve, did, DONE, HUMAN, kase, listOf, planOf, writeRun } from './runs.js';
+import { config, daemon } from './server-helpers.js';
+
+isolateHome();
+const ALONE = { unattended: true } as const;
+const alone = (over: Partial<RunConfig> = {}) => setup(0, { ...ALONE, ...over });
+/** 계획서까지 낸 무인 주행 */
+const going = (over: Partial<RunConfig> = {}) => {
+  const s = alone(over);
+  s.run.submitPlan(plan);
+  return s;
+};
+const eventsOf = (runId: string): RunEvent[] => readFileSync(join(runDir(runId), 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as RunEvent);
+
+describe('울타리 1: 이 컴퓨터의 주소만', () => {
+  it.each(['127.0.0.1', '127.8.9.1', '[::1]', 'localhost', 'app.localhost'])('%s는 된다', (host) => {
+    expect(() => alone({ hosts: [host] })).not.toThrow();
+  });
+
+  it.each([
+    'app.example.com', '*.example.com', '*.localhost', '*.app.localhost', '0.0.0.0', '[::]', '[::ffff:7f00:1]', '[::7f00:1]', '10.0.0.1', '192.168.0.2', '[::2]',
+    'localhost.example.com', '127.0.0.1.example.com', 'notlocalhost', 'LOCALHOST',
+  ])('%s는 안 된다', (host) => {
+    for (const hosts of [[host], ['127.0.0.1', host]]) expect(() => alone({ hosts })).toThrow(/주행 설정이 틀렸습니다/);
+    expect(existsSync(runDir('r1'))).toBe(false);
+  });
+
+  it('데몬에 바로 보내도 거절하고, 아무것도 남기지 않는다', async () => {
+    const s = await daemon();
+    const r = await s.agent('start', { config: { ...config, hosts: ['app.example.com'], unattended: true } });
+    expect(r).toMatchObject({ status: 409, body: { code: 'bad_request' } });
+    expect(existsSync(join(homeDir(), 'runs'))).toBe(false);
+    expect((await s.agent('status')).body).toBeNull();
+  });
+
+  it('이 컴퓨터의 화면에 끼워진 목록 밖의 틀에는 입력하지 않는다', async () => {
+    const { run, engine, events } = going();
+    engine.frameUrl = 'https://pay.example.org/frame';
+    await expect(run.act(click)).rejects.toEqual(code('host'));
+    expect(engine.inputs).toEqual([]);
+    expect(events().at(-1)).toMatchObject({ type: 'action_blocked', reason: 'host' });
+    engine.frameUrl = 'http://127.0.0.1/frame';
+    expect((await run.act(click)).ok).toBe(true);
+  });
+
+  it('엔진에게 목록 밖의 틀을 쓰지 말라고 알린다', async () => {
+    const { run, engine } = going();
+    const perform = vi.spyOn(engine, 'perform');
+    await run.act(click);
+    expect(perform.mock.calls[0]![1]).toMatchObject({ listedFramesOnly: true });
+  });
+});
+
+describe('울타리 2: 비밀값', () => {
+  it('이름으로도, 글에 등록된 값이 들어 있어도 넣지 않는다. 실패로 남지 않는다', async () => {
+    const { run, engine, events } = going();
+    for (const request of [fillSecret, { ...fillSecret, secretName: undefined, text: `앞 ${SECRET}` }, { ...fillSecret, secretName: '없는-이름' }]) {
+      await expect(run.act(request)).rejects.toEqual(code('unattended'));
+    }
+    expect(engine.inputs).toEqual([]);
+    expect(events().some((e) => e.type === 'action_requested')).toBe(false);
+    expect((await run.act({ ...fillSecret, secretName: undefined, text: '홍길동' })).ok).toBe(true);
+  });
+});
+
+describe('울타리 3과 옵션', () => {
+  it('파일 올리기 폴더를 받지 않는다', () => {
+    const uploadDir = tempDir();
+    expect(() => alone({ uploadDir })).toThrow(/uploadDir/);
+  });
+
+  it('창 없이 띄우는 것은 무인 주행에서만 되고, 두 값은 true만 받는다', () => {
+    expect(() => setup(0, { headless: true })).toThrow(/headless/);
+    expect(() => alone({ headless: true })).not.toThrow();
+    for (const over of [{ unattended: false }, { unattended: 'yes' }, { unattended: null }, { unattended: true, headless: false }]) {
+      expect(() => setup(0, over as unknown as Partial<RunConfig>), JSON.stringify(over)).toThrow(/true/);
+    }
+  });
+});
+
+describe('울타리 4: 사람이 끄는 것', () => {
+  it('기본은 켜짐이고, 끄면 거절하고, 다시 켜면 된다. 사람이 승인하는 주행은 꺼도 열린다', async () => {
+    expect(unattendedOff()).toBe(false);
+    const s = await daemon();
+    setUnattended(false);
+    const refused = await s.agent('start', { config: { ...config, ...ALONE } });
+    expect(refused).toMatchObject({ status: 409, body: { code: 'unattended' } });
+    expect(existsSync(join(homeDir(), 'runs'))).toBe(false);
+    setUnattended(false); // 두 번 꺼도 된다
+    setUnattended(true);
+    setUnattended(true);
+    expect((await s.agent('start', { config: { ...config, ...ALONE } })).status).toBe(200);
+    await s.ui('stop', {});
+    setUnattended(false);
+    expect((await s.agent('start', { config })).status).toBe(200);
+  });
+
+  it('끈 표시를 알아볼 수 없으면 꺼진 것으로 본다', () => {
+    const mark = join(homeDir(), 'unattended-off');
+    symlinkSync('/없는/자리', mark);
+    expect(unattendedOff()).toBe(true);
+    const file = join(tempDir(), 'x');
+    writeFileSync(file, '');
+    vi.stubEnv('QAV_HOME', file); // 폴더가 아니라 볼 수 없다
+    expect(unattendedOff()).toBe(true);
+  });
+
+  it('에이전트의 길로는 바꿀 수 없다', async () => {
+    const s = await daemon();
+    setUnattended(false);
+    for (const path of ['unattended', 'unattended/on', 'unattended-on', 'approve', 'finalize']) expect((await s.agent(path, {})).status, path).toBe(404);
+    expect((await s.agent('start', { config: { ...config, ...ALONE }, unattended: true })).status).toBe(409);
+    expect(unattendedOff()).toBe(true);
+  });
+});
+
+describe('무인 주행의 흐름', () => {
+  it('낸 계획서를 도구가 바로 승인하고 그렇게 적는다. 다시 내도 같고 횟수의 상한도 같다', async () => {
+    const { run, events } = alone({ coverage: listOf('maple', ['1']) });
+    expect(run.submitPlan(plan)).toEqual({ revision: 1 });
+    expect(await run.waitPlan(0)).toEqual({ status: 'approved' });
+    expect(events().at(-1)).toMatchObject({ type: 'plan_approved', revision: 1, by: 'tool', listUnconfirmed: true });
+    for (let i = 2; i <= 30; i++) run.submitPlan(plan);
+    expect(run.view().approvedRevision).toBe(30);
+    expect(() => run.submitPlan(plan)).toThrow(/30번/);
+    expect(() => run.submitPlan(plan)).toThrow(/30번/);
+  });
+
+  it('사람이 승인한 주행의 승인 사건에는 그런 표시가 없고, 스스로 승인하거나 마무리하지 않는다', async () => {
+    const s = setup();
+    s.run.submitPlan(plan);
+    expect(await s.run.waitPlan(0)).toEqual({ status: 'timeout' });
+    s.run.approve(1);
+    expect(s.events().at(-1)).toEqual({ at: expect.any(String), type: 'plan_approved', revision: 1 });
+    s.run.agentDone();
+    expect(await s.run.waitFinalized(0)).toEqual({ finalized: false });
+    expect(s.run.status()).not.toHaveProperty('unattended');
+    expect(await s.run.report()).not.toHaveProperty('unattended');
+  });
+
+  it('틀린 계획서는 승인하지 않는다', () => {
+    const { run } = alone();
+    expect(() => run.submitPlan({ title: 'x' })).toThrow();
+    expect(run.view()).toMatchObject({ phase: 'awaiting_plan', approvedRevision: 0 });
+  });
+
+  it('사람 차례는 기다리지 않고 사람이 없다고 답한다. 한 것으로 치지 않고 청한 것은 남는다', async () => {
+    const { run, engine } = going();
+    await run.launch({ profileDir: tempDir(), headless: true });
+    const ask = async () => {
+      expect(await run.requestHuman('눌러 주세요', { caseId: '1', step: 0 })).toBe(true);
+      return run.waitHuman(60_000);
+    };
+    expect(await ask()).toEqual({ status: 'answered', outcome: 'absent' });
+    expect(await ask()).toEqual({ status: 'answered', outcome: 'absent' });
+    const view = run.view();
+    expect(view.phase).toBe('running');
+    expect(view.humanTurns).toMatchObject([{ ask: '눌러 주세요', outcome: 'absent', caseId: '1', step: 0, endedAt: expect.any(String) }]);
+    expect(view.cases[0]!.marks).toEqual([]);
+    // 사람이 만진 것이 아니므로, 그 뒤의 일은 가리지 않고 남긴다
+    engine.dialog({ type: 'alert', message: '화면이 띄운 글', handled: 'dismissed' });
+    expect(run.view().dialogs[0]).toMatchObject({ message: '화면이 띄운 글' });
+    expect(run.view().dialogs[0]).not.toHaveProperty('turn');
+    expect((await run.act(click)).ok).toBe(true);
+  });
+
+  it('사람이 없다고 답한 것은 판단할 장면을 낡게 하지 않는다', async () => {
+    const { run } = going();
+    await run.check('2', 0);
+    await new Promise((r) => setTimeout(r, 5));
+    await run.requestHuman('봐 주세요');
+    expect(run.view().cases[1]!.expectations[0]).not.toHaveProperty('turnsSince');
+  });
+
+  it('끝냈다고 하면 도구가 바로 마무리한다. 사람이 판단할 것은 판단 대기로 남고 통과로 세지 않는다', async () => {
+    const { run, events } = going();
+    await run.act({ ...click, caseId: '2', step: 0 });
+    await run.check('2', 0);
+    await run.endCase('2');
+    run.agentDone('메모');
+    expect(await run.waitFinalized(0)).toEqual({ finalized: true });
+    expect(events().slice(-2)).toMatchObject([{ type: 'agent_done' }, { type: 'finalized', by: 'tool' }]);
+    expect(run.view().cases[1]).toMatchObject({ result: 'needs_human' });
+    run.agentDone(); // 다시 불러도 된다
+    const { markdown } = await buildReport(run.view(), new Redactor(new MemorySecretStore()), runDir('r1'));
+    expect(markdown.split('\n').slice(1, 4).join('\n')).toContain('**무인 주행: 사람이 계획서를 승인하지 않았습니다**');
+    expect(markdown).toContain('무인 주행이라 판단하지 않음');
+    expect(await run.report()).toMatchObject({ unattended: true });
+    expect(run.status()).toMatchObject({ unattended: true });
+  });
+
+  it('사람이 패널에서 일시중지하고 멈출 수 있다', async () => {
+    const { run, engine } = going();
+    run.pause();
+    const waiting = run.act(click);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(engine.inputs).toEqual([]);
+    run.resume();
+    expect((await waiting).ok).toBe(true);
+    run.stop();
+    await expect(run.act(click)).rejects.toEqual(code('stopped'));
+    expect(() => run.submitPlan(plan)).toThrow(/멈췄습니다/);
+    expect(() => run.agentDone()).toThrow(/멈췄습니다/);
+    expect(run.view().phase).toBe('stopped');
+  });
+
+  it('도구가 다시 떠서 되살릴 때, 어느 단계였든 새 주행을 열 수 있게 끝난다', () => {
+    const o = options(0, ALONE);
+    new RunController(o);
+    expect(RunController.restore(o).glance.phase).toBe('stopped');
+    const again = options(0, ALONE);
+    const write = (runId: string, events: RunEventBody[]) => {
+      mkdirSync(runDir(runId), { recursive: true });
+      const first: RunEventBody = { type: 'run_started', runId, config: again.config };
+      writeFileSync(join(runDir(runId), 'events.jsonl'), [first, ...events].map((e, i) => `${JSON.stringify({ at: new Date(i * 1000).toISOString(), ...e })}\n`).join(''));
+    };
+    const restored = (runId: string, events: RunEventBody[]) => {
+      write(runId, events);
+      return RunController.restore({ ...again, runId, log: new (o.log.constructor as typeof import('../../src/core/events.js').EventLog)(join(runDir(runId), 'events.jsonl')) }).glance.phase;
+    };
+    // 낸 것과 승인한 것 사이에 꺼졌으면 승인하지 않는다
+    expect(restored('r2', [{ type: 'plan_submitted', plan: planOf(kase('1')), revision: 1 }])).toBe('stopped');
+    expect(restored('r3', [...approve(planOf(kase('1'))), { type: 'agent_done' }])).toBe('finalized');
+  });
+});
+
+describe('데몬에서', () => {
+  it('계획서부터 끝까지 화면의 버튼 없이 돌고, 다음 주행을 바로 연다', async () => {
+    const s = await daemon();
+    for (let i = 0; i < 2; i++) {
+      const { runId } = (await s.agent('start', { config: { ...config, ...ALONE } })).body as { runId: string };
+      expect((await s.agent('status')).body).toMatchObject({ state: 'active', unattended: true });
+      await s.agent('plan', { plan });
+      expect((await s.agent('plan/wait', {})).body).toEqual({ status: 'approved' });
+      expect((await s.agent('human', { ask: '눌러 주세요' })).body).toEqual({ status: 'answered', outcome: 'absent' });
+      expect((await s.agent('done', {})).body).toMatchObject({ status: 'finalized', unattended: true, report: expect.stringContaining('report.md') });
+      expect(eventsOf(runId).map((e) => e.type)).toEqual(['run_started', 'plan_submitted', 'plan_approved', 'human_absent', 'agent_done', 'finalized']);
+    }
+  });
+
+  it('headless면 창 없이 띄우고 패널을 열지 않는다. 아니면 둘 다 연다', async () => {
+    const launched: (boolean | undefined)[] = [];
+    let panels = 0;
+    const host = new RunHost({
+      port: 1, secrets: new MemorySecretStore(), dwellMs: 0, headless: false,
+      engineFor: () => {
+        const engine = new FakeEngine();
+        const launch = engine.launch.bind(engine);
+        engine.launch = async (o) => (launched.push(o.headless), launch(o));
+        return engine;
+      },
+      openPanel: async () => void panels++, openRecord: async () => {},
+    });
+    const run = await host.start({ ...config, ...ALONE, headless: true });
+    expect([launched, panels]).toEqual([[true], 0]);
+    run.stop();
+    (await host.start({ ...config, ...ALONE })).stop();
+    expect([launched, panels]).toEqual([[true, false], 1]);
+    await host.start(config);
+    expect([launched, panels]).toEqual([[true, false, false], 2]);
+  });
+});
+
+const D = (day: number): string => `2026-01-${String(day).padStart(2, '0')}T01:00:00.000Z`;
+const board = () => readBoard(new MemorySecretStore());
+const maple = (...ids: string[]) => ({ coverage: listOf('maple', ids) });
+const done = (day: number, id: string, verdict: 'pass' | 'fail', over: Partial<RunConfig>) => writeRun(D(day), [...approve(planOf(kase(id))), ...did(id, verdict), ...DONE], over);
+const rows = (s: Scope): BoardRow[] => [...s.areas.flatMap((a) => a.rows), ...s.extra];
+
+describe('모아 보기', () => {
+  it('무인 주행에서 나온 결과와 지난 결과에 표시가 있고, 그 수를 센다. 사람의 주행이 덮으면 없어진다', async () => {
+    done(1, '1', 'pass', { ...maple('1', '2'), ...ALONE });
+    done(2, '2', 'pass', { ...maple('1', '2'), ...ALONE });
+    done(3, '2', 'pass', maple('1', '2'));
+    done(4, '9', 'fail', { ...maple('1', '2'), ...ALONE });
+    const [s] = (await board()).scopes;
+    const of = (id: string) => rows(s!).find((r) => r.id === id)!;
+    expect([of('1'), of('2'), of('9')].map((r) => r.last!.unattended ?? false)).toEqual([true, false, true]);
+    expect(of('2').history.map((h) => h.unattended ?? false)).toEqual([true, false]);
+    expect(s).toMatchObject({ unattended: 2 });
+  });
+
+  it('무인 주행의 판단 대기에는 판단하지 않은 까닭을 적는다', async () => {
+    writeRun(D(1), [...approve(planOf(kase('1', { expectations: [HUMAN] }))), { type: 'scene_captured', caseId: '1', index: 0 }, { type: 'case_ended', caseId: '1' }, ...DONE], { ...maple('1'), ...ALONE });
+    expect(rows((await board()).scopes[0]!)[0]).toMatchObject({ result: 'needs_human', notes: ['무인 주행이라 판단하지 않음'] });
+  });
+
+  it('범위는 사람이 승인한 목록으로 센다. 무인 주행이 줄인 목록은 쓰지 않고 알린다. 사람이 승인한 것이 없을 때만 쓰고 그렇다고 적는다', async () => {
+    done(1, '1', 'pass', { ...maple('1', '2'), ...ALONE });
+    expect((await board()).scopes[0]).toMatchObject({ total: 2, unconfirmed: true });
+    done(2, '1', 'pass', maple('1', '2', '3'));
+    let [s] = (await board()).scopes;
+    expect(s).toMatchObject({ total: 3, approved: { startedAt: D(2) } });
+    expect(s).not.toHaveProperty('unconfirmed');
+    expect(s).not.toHaveProperty('ignoredList');
+    done(3, '4', 'pass', { ...maple('1', '4'), ...ALONE });
+    [s] = (await board()).scopes;
+    expect(s).toMatchObject({ total: 3, approved: { startedAt: D(2) }, ignoredList: true });
+    // 사람이 승인한 적 없는 케이스는 "목록에서 빠짐"이 아니다
+    expect(s!.extra).toMatchObject([{ id: '4' }]);
+    expect(s!.extra[0]).not.toHaveProperty('dropped');
+  });
+
+  it('같은 목록을 쓴 무인 주행이면 다르다고 알리지 않는다', async () => {
+    done(1, '1', 'pass', maple('1', '2'));
+    done(2, '1', 'pass', { ...maple('1', '2'), ...ALONE });
+    expect((await board()).scopes[0]).not.toHaveProperty('ignoredList');
+  });
+
+  it('무인 주행을 아무리 많이 열어도 사람이 승인한 주행이 밀려나지 않는다', async () => {
+    done(1, '1', 'fail', maple('1'));
+    for (let i = 0; i <= MAX_SEEN; i++) writeRun(new Date(Date.parse(D(2)) + i * 60_000).toISOString(), [...approve(planOf(kase('1'))), ...DONE], { coverage: listOf('oak', ['1']), ...ALONE });
+    for (let again = 0; again < 2; again++) {
+      const b = await board();
+      expect(b.scopes.map((s) => s.name)).toContain('maple');
+      expect(b).toMatchObject({ older: 1, unread: 0 });
+      expect(b.scopes.find((s) => s.name === 'oak')!.runs).toBe(MAX_SEEN);
+    }
+  });
+
+  it('주행 목록에도 무인 주행임이 있다', async () => {
+    done(1, '1', 'pass', maple('1'));
+    done(2, '1', 'pass', { ...maple('1'), ...ALONE });
+    expect((await listRuns(new MemorySecretStore())).map((r) => r.unattended ?? false)).toEqual([true, false]);
+  });
+});
+
+describe('사람이 여는 주행의 승인 화면', () => {
+  const look = async (name: string | undefined, ids = ['1']) => {
+    const previous = previousList(await readDigests(), { name, hosts: ['127.0.0.1'] }, 'now');
+    const { change } = name === undefined ? withoutListOf(previous, String) : reviewOf(listOf(name, ids), planOf(kase('1')), previous, String);
+    return change as CoverageChange;
+  };
+
+  it('무인 주행으로 목록을 줄여 두어도, 사람이 마지막으로 승인한 목록과 견주어 빠진 것을 묻는다', async () => {
+    done(1, '1', 'pass', maple('1', '2'));
+    done(2, '1', 'pass', { ...maple('1'), ...ALONE });
+    expect(await look('maple')).toMatchObject({ since: D(1), removed: [{ id: '2' }], confirm: true, unattended: true });
+  });
+
+  it('무인 주행에서만 쓴 이름이면 처음 쓰는 이름이고, 무인 주행이 썼다고 알린다', async () => {
+    done(1, '1', 'fail', { ...maple('1', '2'), ...ALONE });
+    const change = await look('maple');
+    expect(change).toMatchObject({ unattended: true, removed: [] });
+    expect(change).not.toHaveProperty('since');
+    expect(change.confirm).toBe(true);
+  });
+
+  it('사람이 승인한 뒤로 무인 주행이 그 이름을 쓰지 않았으면 알리지 않는다', async () => {
+    done(1, '1', 'pass', { ...maple('1'), ...ALONE });
+    done(2, '1', 'pass', maple('1'));
+    const change = await look('maple');
+    expect(change).not.toHaveProperty('unattended');
+    expect(change.confirm).toBe(false);
+  });
+
+  it('다른 이름의 목록이 무인 주행에서만 쓴 것이면 그렇다고 적고 묻는다. 목록 없는 무인 주행을 기준으로 삼지 않는다', async () => {
+    done(1, '1', 'fail', { coverage: listOf('oak', ['1']), ...ALONE });
+    done(2, '1', 'pass', ALONE);
+    for (const name of ['maple', undefined]) {
+      const change = await look(name);
+      expect(change.others).toMatchObject([{ name: 'oak', failed: 1, fresh: true, unattended: true }]);
+      expect(change.confirm).toBe(true);
+      expect(change).not.toHaveProperty('since');
+    }
+    done(3, '1', 'pass', { coverage: listOf('oak', ['1', '2', '3']) });
+    done(4, '1', 'pass', { coverage: listOf('oak', ['1']), ...ALONE });
+    const [oak] = (await look('maple')).others;
+    expect(oak).toMatchObject({ total: 3 });
+    expect(oak).not.toHaveProperty('unattended');
+  });
+});
+
+it('사람이 보는 주행의 액션은 목록 밖의 틀에도 그대로 된다', async () => {
+  const { run, engine } = approved();
+  const perform = vi.spyOn(engine, 'perform');
+  engine.frameUrl = 'https://pay.example.org/frame';
+  expect((await run.act(click)).ok).toBe(true);
+  expect(perform.mock.calls[0]![1]).not.toHaveProperty('listedFramesOnly');
+});
+
+it('엔진이 목록 밖의 틀이라고 하면 막힌 것으로 남고 실패가 아니다', async () => {
+  const { run, engine } = going();
+  engine.performError = new EngineError('outside');
+  await expect(run.act(click)).rejects.toEqual(code('host'));
+  expect(run.view().cases[0]!.result).not.toBe('fail');
+});

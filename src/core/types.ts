@@ -40,6 +40,10 @@ export interface RunConfig {
   /** 올릴 수 있는 파일이 든 폴더(실제 경로). 없으면 파일을 올릴 수 없다 */
   uploadDir?: string;
   coverage?: CoverageList;
+  /** 사람 없이 도는 주행. 도구가 계획서를 승인하고 마무리한다 */
+  unattended?: true;
+  /** 대상 브라우저를 창 없이 띄우고 패널도 열지 않는다. 무인 주행에서만 쓴다 */
+  headless?: true;
 }
 
 export type Verdict = 'pass' | 'fail';
@@ -107,7 +111,7 @@ export type RunEventBody =
   | { type: 'plan_submitted'; plan: Plan; revision: number }
   | { type: 'plan_rejected' } // 모양이 틀려 받지 않은 제출. 횟수를 세는 데 쓴다
   | { type: 'plan_returned'; memo: string }
-  | { type: 'plan_approved'; revision: number }
+  | { type: 'plan_approved'; revision: number; by?: 'tool'; listUnconfirmed?: true } // by가 tool이면 무인 주행이라 도구가 승인한 것이고, listUnconfirmed는 범위 목록의 확인을 묻지 않고 지나간 것이다
   | { type: 'action_requested'; actionId: string; request: ActionRequest }
   | ({ type: 'action_done'; actionId: string; ok: boolean; error?: string; detail?: string; timedOut?: true; valueMatched?: false; url: string } & Shot) // error는 에이전트도 보는 정해진 문구, detail은 가린 원문, valueMatched는 칸에 든 값이 넣은 글과 다름
   | { type: 'action_blocked'; actionId: string; reason: BlockReason; inputSent?: true; detail?: string } // inputSent는 입력의 결과로 생긴 이동이 막힌 것
@@ -125,11 +129,12 @@ export type RunEventBody =
   | { type: 'case_ended'; caseId: string }
   | { type: 'human_requested'; ask: string; caseId?: string; step?: number } // 계획 줄을 사람이 하는 것이면 그 줄
   | { type: 'human_done'; outcome: 'done' | 'cannot'; url: string }
+  | { type: 'human_absent'; ask: string; caseId?: string; step?: number } // 무인 주행에서 사람에게 청한 것. 사람이 없다고 바로 답했다
   | { type: 'paused' }
   | { type: 'resumed' }
   | { type: 'stopped'; reason?: StopReason }
   | { type: 'agent_done'; note?: string }
-  | { type: 'finalized' };
+  | { type: 'finalized'; by?: 'tool' }; // by가 tool이면 무인 주행이라 도구가 마무리한 것
 
 export type RunEvent = { at: string } & RunEventBody;
 

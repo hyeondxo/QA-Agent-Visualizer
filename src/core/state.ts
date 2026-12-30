@@ -166,7 +166,8 @@ export interface HumanTurn {
   ask: string;
   startedAt: string;
   endedAt?: string;
-  outcome?: 'done' | 'cannot';
+  /** absent는 무인 주행이라 사람이 없었음 */
+  outcome?: 'done' | 'cannot' | 'absent';
   url?: string;
   /** 청하기 전에 마지막으로 한 액션 */
   actionId?: string;
@@ -222,6 +223,8 @@ export interface Place {
 export interface RunView {
   runId: string;
   config: RunConfig;
+  /** 무인 주행이라 사람이 확인하지 않은 범위 목록으로 돎 */
+  unconfirmedList?: true;
   startedAt: string;
   phase: Phase;
   /** 사람이 멈춘 것이 아니면 그 까닭 */
@@ -269,7 +272,7 @@ export type UiState = RunView & {
 export type BrokenState = Pick<RunView, 'runId' | 'phase'> & { broken: string };
 
 /** current는 도구가 지금 들고 있는 주행 */
-export type RunSummary = Pick<RunView, 'runId' | 'startedAt' | 'phase'> & { name: string; current?: true };
+export type RunSummary = Pick<RunView, 'runId' | 'startedAt' | 'phase'> & { name: string; current?: true; unattended?: true };
 
 interface CaseState {
   plan: PlanCase;
@@ -288,6 +291,7 @@ const ALLOWED_FROM: Partial<Record<RunEvent['type'], Phase[]>> = {
   action_requested: ['running', 'paused'],
   human_requested: ['running'],
   human_done: ['human_turn'],
+  human_absent: ['running'],
   paused: ['running'],
   resumed: ['paused'],
   agent_done: ['running', 'paused'],
@@ -338,7 +342,7 @@ function caseView(c: CaseState, allActions: ActionView[], turns: HumanTurn[], al
     const { sceneAt } = x;
     if (sceneAt === undefined) return x;
     const actionsSince = actions.filter((a) => a.at > sceneAt && reached(a)).length;
-    const turnsSince = turns.filter((t) => t.endedAt !== undefined && t.endedAt > sceneAt && (c.endedAt === undefined || t.startedAt < c.endedAt)).length;
+    const turnsSince = turns.filter((t) => t.outcome !== 'absent' && t.endedAt !== undefined && t.endedAt > sceneAt && (c.endedAt === undefined || t.startedAt < c.endedAt)).length;
     return { ...x, ...(actionsSince ? { actionsSince } : {}), ...(turnsSince ? { turnsSince } : {}) };
   });
   return { ...c.plan, result, ...passedBy, ...(c.ended ? { ended: true as const } : {}), sinceRevision: c.sinceRevision, marks, expectations: seen, actions };
@@ -512,6 +516,10 @@ export function reduce(events: RunEvent[]): RunView {
         if (e.outcome === 'done' && humanTurns.at(-1)!.caseId !== undefined) Object.assign(marks.at(-1)!, { at: e.at, pending: undefined });
         phase = 'running';
         break;
+      case 'human_absent':
+        // 사람이 만진 것이 없으므로 단계도, 뒤에 일어난 일의 자리도 바꾸지 않는다
+        humanTurns.push({ ask: e.ask, startedAt: e.at, endedAt: e.at, outcome: 'absent', ...lastAction(), ...(e.caseId === undefined ? {} : { caseId: e.caseId, step: e.step, revision: approvedRevision }) });
+        break;
       case 'paused':
         paused = true;
         phase = 'paused';
@@ -600,6 +608,7 @@ export function reduce(events: RunEvent[]): RunView {
     humanAsk: phase === 'human_turn' ? humanTurns.at(-1)?.ask : undefined,
     humanTurns,
     agentNote,
+    ...(first.config.unattended && first.config.coverage ? { unconfirmedList: true as const } : {}),
     blockedNavigations,
     dialogs,
     engineFailures,

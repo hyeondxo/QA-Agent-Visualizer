@@ -137,6 +137,7 @@ export class Gate {
     if (reason === 'stopped') return STOP_MESSAGES[this.haltReason ?? this.state().stopReason ?? 'person'];
     if (isMistake(reason)) return new EngineError(reason).message;
     if (reason === 'secret_site') return '이 비밀값을 넣어도 되는 사이트로 등록되지 않은 곳입니다';
+    if (reason === 'host') return '대상 주소 목록 밖의 틀에는 무인 주행에서 입력하지 않습니다';
     if (reason === 'no_view') return NO_VIEW_MESSAGE;
     return reason === 'cancelled' ? CANCELLED_MESSAGE : '승인된 계획이 없습니다';
   }

@@ -53,6 +53,8 @@ export interface PerformOptions {
   file?: UploadFile;
   /** 입력해도 되는지 묻는 관문. 던지면 입력하지 않는다. PausedError면 resumed()를 기다린 뒤 준비됐는지부터 다시 본다. frameUrl은 입력을 받을 요소가 든 틀의 지금 주소다 */
   beforeInput(frameUrl: string): void;
+  /** true면 대상 주소 목록 밖의 사이트가 그린 틀에는 입력하지 않고 outside로 던진다 */
+  listedFramesOnly?: true;
   /** 재개될 때까지 기다린다. 그 사이에 멈추거나 취소되면 던진다 */
   resumed(): Promise<void>;
   /** 멈춤이나 취소를 알리는 신호 */

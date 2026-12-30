@@ -72,7 +72,7 @@ export interface StepOf {
   /** 0부터 */
   step?: number;
 }
-export type HumanAnswer = { status: 'waiting' } | { status: 'answered'; outcome: 'done' | 'cannot' };
+export type HumanAnswer = { status: 'waiting' } | { status: 'answered'; outcome: 'done' | 'cannot' | 'absent' };
 
 export interface RunStatus {
   /** ended는 마무리했거나 멈춘 주행 */
@@ -91,6 +91,8 @@ export interface RunStatus {
   returnMemo?: string;
   cases: Pick<CaseView, 'id' | 'title' | 'result'>[];
   blockedNavigations: string[];
+  /** 사람 없이 도는 주행. 도구가 계획서를 승인함 */
+  unattended?: true;
 }
 
 const MAX_SUBMISSIONS = 30;
@@ -168,7 +170,10 @@ export class RunController {
   /** 기록에서 되살린다. 브라우저를 잃었으므로, 한 번이라도 시작한 주행은 어느 단계였든 멈춘 것으로 닫는다 */
   static restore(o: RunOptions): RunController {
     const run = new RunController(o, RESTORING);
-    if (run.state.approvedRevision > 0 && run.phase !== 'agent_done') run.stop('restarted');
+    const { unattended } = run.config;
+    // 무인 주행은 승인할 사람이 없으므로, 승인되기 전이었어도 다시 띄우지 않고 닫는다
+    if ((unattended || run.state.approvedRevision > 0) && run.phase !== 'agent_done') run.stop('restarted');
+    if (unattended && run.phase === 'agent_done') run.finalizeAlone();
     return run;
   }
 
@@ -205,6 +210,14 @@ export class RunController {
     return this.config.profile;
   }
 
+  get unattended(): boolean {
+    return this.config.unattended === true;
+  }
+
+  get headless(): boolean {
+    return this.config.headless === true;
+  }
+
   /** 상태를 가리거나 만들지 못해도 알 수 있는 것 */
   get glance(): Pick<RunView, 'runId' | 'phase'> {
     return { runId: this.o.runId, phase: this.halted ? 'stopped' : this.phase };
@@ -229,6 +242,7 @@ export class RunController {
     }
     const revision = this.state.planRevision + 1;
     this.emit({ type: 'plan_submitted', plan, revision });
+    if (this.config.unattended) this.emit({ type: 'plan_approved', revision, by: 'tool', listUnconfirmed: true });
     return { revision };
   }
 
@@ -298,7 +312,9 @@ export class RunController {
     return this.exclusive(o, async (signal) => {
       if (typeof input !== 'object' || input === null) throw bad('액션의 모양이 틀렸습니다');
       const request = validAction(input, this.planCase(input.caseId).steps.length, this.config.uploadDir);
-      const secret = this.secretFor(request);
+      const alone = this.config.unattended === true;
+      const secret = alone && request.secretName !== undefined ? undefined : this.secretFor(request);
+      if (alone && (secret || request.secretName !== undefined)) throw new AgentError('unattended', '무인 주행에서는 비밀값을 넣을 수 없습니다. 사람이 승인하는 주행으로 열어야 합니다');
       const actionId = `a${this.events.filter((e) => e.type === 'action_requested').length + 1}`;
       this.emit({
         type: 'action_requested',
@@ -337,6 +353,11 @@ export class RunController {
       const beforeInput = (frameUrl: string): void => {
         gate();
         if (this.phase === 'paused') throw new PausedError();
+        // 엔진이 본 뒤에 틀이 다른 사이트로 옮겨 갔을 수 있다
+        if (alone && request.kind !== 'goto' && /^https?:/i.test(frameUrl) && !hostAllowed(frameUrl, this.config.hosts, this.ownPorts)) {
+          denied = 'host';
+          throw new StoppedError(denied);
+        }
         if (secret && !secret.sites.every((hosts) => secretAllowed(frameUrl, hosts, this.ownPorts))) {
           denied = 'secret_site';
           throw new StoppedError(denied);
@@ -366,7 +387,7 @@ export class RunController {
         ready();
         if (secret) this.shooter.mask(request.ref!);
         const target = request.kind === 'upload' ? { ...request, file: uploadPath(request.file!, this.config.uploadDir) } : request;
-        const options: PerformOptions = { beforeInput, resumed, signal: action.signal, ...(secret ? { secret: secret.value } : {}) };
+        const options: PerformOptions = { beforeInput, resumed, signal: action.signal, ...(secret ? { secret: secret.value } : {}), ...(alone ? { listedFramesOnly: true } : {}) };
         // 기다리는 사이에 파일이 바뀌었을 수 있어, 다시 보고 그 자리에서 읽은 내용을 넘긴다
         if (request.kind === 'upload') options.file = uploadFile(request.file!, this.config.uploadDir);
         blockedBefore = this.blockedCount;
@@ -536,7 +557,7 @@ export class RunController {
     return this.exclusive(o, async (signal) => {
       if (!(await this.gate.whilePaused(signal, ms))) return false;
       await this.resumed(signal);
-      this.emit({ type: 'human_requested', ask, ...of });
+      this.emit(this.config.unattended ? { type: 'human_absent', ask, ...of } : { type: 'human_requested', ask, ...of });
       this.deliveredTurns = this.state.humanTurns.length - 1;
       return true;
     });
@@ -561,13 +582,20 @@ export class RunController {
 
   /** 다 돌았다고 알린다. 이미 알렸으면 아무 일도 하지 않는다 */
   agentDone(note?: string): void {
-    if (this.phase === 'finalized' || (this.phase === 'agent_done' && !this.halted)) return;
+    if (this.phase === 'finalized') return;
+    if (this.phase === 'agent_done' && !this.halted) return this.finalizeAlone();
     this.gate.assertDrivable();
     if (this.gate.busy) throw new AgentError('busy', '하던 일이 끝난 뒤에 알려 주세요');
     if (note !== undefined && typeof note !== 'string') throw bad('메모는 글이어야 합니다');
     // 자른 자리에 비밀값의 앞부분이 남지 않도록, 가린 뒤에 길이를 보고 넘치면 받지 않는다
     const safe = blank(note) ? undefined : freeText(this.book.safeText(note!), '메모');
     this.emit({ type: 'agent_done', ...(safe === undefined ? {} : { note: safe }) });
+    this.finalizeAlone();
+  }
+
+  /** 무인 주행이면 도구가 마무리한다. 사람이 판단할 것은 판단 대기로 남는다 */
+  private finalizeAlone(): void {
+    if (this.config.unattended) this.emit({ type: 'finalized', by: 'tool' });
   }
 
   async waitFinalized(timeoutMs: number): Promise<{ finalized: boolean }> {
@@ -592,7 +620,7 @@ export class RunController {
       cases: cases.map(({ id, title, result }) => ({ id, title, result })),
       blockedNavigations: blockedNavigations.map((b) => b.url),
     }, STRUCTURAL, { remember: true });
-    return { state: ended(phase) ? 'ended' : 'active', runId, phase, progress, ...(stopReason ? { stopReason } : {}), ...human, ...safe };
+    return { state: ended(phase) ? 'ended' : 'active', runId, phase, progress, ...(stopReason ? { stopReason } : {}), ...this.alone, ...human, ...safe };
   }
 
   /** 보고서와 그림의 자리. 끝나지 않은 주행이면 보고서를 만들지 않고 자리와 단계만 답한다 */
@@ -602,7 +630,12 @@ export class RunController {
     const images = done ? (await this.reporter.current()).images : [];
     const { stopReason, config } = this.shown;
     const { name, notionUrl } = this.redactor.deep({ name: config.name, notionUrl: config.notionUrl ?? null });
-    return { runId, name, phase, ...(stopReason ? { stopReason } : {}), ended: done, runDir: runDir(runId), report: done ? this.reporter.file : null, images, notionUrl };
+    return { runId, name, phase, ...(stopReason ? { stopReason } : {}), ...this.alone, ended: done, runDir: runDir(runId), report: done ? this.reporter.file : null, images, notionUrl };
+  }
+
+  /** 에이전트에게 주는 답에 싣는 무인 주행의 표시 */
+  private get alone(): { unattended?: true } {
+    return this.config.unattended ? { unattended: true } : {};
   }
 
   /** 미뤄 둔 보고서를 다 쓸 때까지 기다린다 */

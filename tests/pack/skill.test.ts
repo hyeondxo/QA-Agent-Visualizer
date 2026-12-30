@@ -49,7 +49,7 @@ describe('지침의 규칙', () => {
   it('절이 정해진 순서로 있고, 모르는 절이 없다', () => {
     expect([...skill.matchAll(/^##+ .+$/gm)].map((m) => m[0])).toEqual([
       '## 언제나 지키는 것', '## 절대 하지 않는 것', '## 시작하기 전에', '## 순서', '### 1. 주행을 연다', '### 2. 계획서를 만든다', '### 3. 제출하고 승인을 기다린다',
-      '### 4. 케이스를 하나씩 돈다', '### 5. 사람 차례를 청한다', '### 6. 끝낸다', '## 일시중지와 멈춤', '## 막혔을 때', '## 범위 밖',
+      '### 4. 케이스를 하나씩 돈다', '### 5. 사람 차례를 청한다', '### 6. 끝낸다', '## 일시중지와 멈춤', '## 사람이 없는 주행', '## 막혔을 때', '## 범위 밖',
     ]);
   });
 
@@ -69,6 +69,12 @@ describe('지침의 규칙', () => {
   it('사람용 명령은 하나도 빠짐없이 이름을 들어 금한다', () => {
     const line = section(skill, '절대 하지 않는 것').split('\n').find((l) => l.startsWith('- **사람용 명령을 실행하는 것.**'))!;
     expect(code(line).map((c) => c.replace(/^qav /, '')).sort()).toEqual([...HUMAN_RULES].sort());
+  });
+
+  it('사람이 없는 주행은 분명히 시켰을 때만 열고, 울타리 넷과 끝내는 법이 적혀 있다', () => {
+    const text = section(skill, '사람이 없는 주행');
+    for (const rule of ['분명히 시켰을 때만', '시킨 것이 아니다', '다음 주행까지 넓히지 않는다', '이 컴퓨터(', '비밀값을 넣지 못한다', '파일을 올리지 못한다', '사람이 꺼 두었으면', '`qav human`을 부르지 않는다', '가능한 한 `agent`', '통과로 세지 않는다', '다 돌면 `qav done`을 부른다']) expect(text, rule).toContain(rule);
+    expect([...text.matchAll(/^\d\. /gm)]).toHaveLength(4);
   });
 
   it('번호는 언제나 1부터 센다고 적혀 있다', () => {
@@ -115,7 +121,8 @@ describe('지침과 실제 명령', () => {
     const shown = args.join(' ');
     expect(parsed.human, shown).toBe(false);
     for (const [name, option] of Object.entries(parsed.command.options ?? {})) {
-      if (/^[a-z]+(\|[a-z]+)+$/.test(option.value)) for (const v of parsed.all(name)) expect(option.value.split('|'), shown).toContain(v);
+      const values = option.value ?? '';
+      if (/^[a-z]+(\|[a-z]+)+$/.test(values)) for (const v of parsed.all(name)) expect(values.split('|'), shown).toContain(v);
     }
     if (parsed.command.name === 'act') validAction(actionRequest(parsed), 1, uploadDir);
     return parsed;
@@ -162,7 +169,7 @@ describe('지침과 실제 명령', () => {
   const identifiers = (text: string): string[] => inline(text).filter((s) => /^[a-z]+([A-Z_][A-Za-z]*)*$/.test(s));
 
   it('본문에 이름을 든 속성, 값, 코드가 모두 실제 목록에 있다', () => {
-    const known = new Set([...Object.values(REPLIES).flatMap((r) => vocabulary(r)), ...Object.keys(ERROR_CODES), 'code', 'message', 'qav', 'sleep', 'echo', 'date', 'null', 'false', 'http', 'https', 'prompt', 'beforeunload', 'confirm', ...AGENT_COMMANDS.find((c) => c.name === 'act')!.argument!.split('|'), ...planWords, ...roles]);
+    const known = new Set([...Object.values(REPLIES).flatMap((r) => vocabulary(r)), ...Object.keys(ERROR_CODES), 'code', 'message', 'qav', 'sleep', 'echo', 'date', 'null', 'false', 'localhost', 'http', 'https', 'prompt', 'beforeunload', 'confirm', ...AGENT_COMMANDS.find((c) => c.name === 'act')!.argument!.split('|'), ...planWords, ...roles]);
     for (const word of identifiers(skill)) expect([...known], word).toContain(word);
     // 노션에 적는 지침은 qav report의 답만 본다
     for (const word of identifiers(notionReport)) expect([...vocabulary(REPLIES.report), 'qav'], word).toContain(word);

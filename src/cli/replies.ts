@@ -53,11 +53,14 @@ const STOP_REASON = {
   values: { browser_closed: '전용 브라우저의 창이 닫힘', restarted: '도구가 다시 시작됨', launch_failed: '전용 브라우저를 띄우지 못함' },
 } satisfies ReplyField;
 
+const UNATTENDED = { summary: '있으면 사람 없이 도는 주행. 사람이 아니라 도구가 계획서를 승인함' } satisfies ReplyField;
+
 const REPORT: FieldsOf<ReportInfo> = {
   runId: { summary: '주행의 번호' },
   name: { summary: '주행의 이름' },
   phase: PHASE,
   stopReason: STOP_REASON,
+  unattended: UNATTENDED,
   ended: { summary: '마무리했거나 멈춰서 더 바뀌지 않음' },
   runDir: { summary: '기록과 그림이 든 폴더' },
   report: { summary: '보고서 파일의 전체 경로. 끝나지 않은 주행이면 null' },
@@ -147,7 +150,7 @@ const check: FieldsOf<CheckOutcome> = {
 
 const human: FieldsOf<HumanAnswer> = {
   status: { summary: '사람이 답했는지', values: { answered: '답함', waiting: '아직 답하지 않음' } },
-  outcome: { summary: '사람의 답', values: { done: '다 함', cannot: '못 함' } },
+  outcome: { summary: '사람의 답', values: { done: '다 함', cannot: '못 함', absent: '무인 주행이라 사람이 없음. 청한 일은 되지 않았다' } },
 };
 
 const done: FieldsOf<{ status: 'finalized' | 'waiting' } & Partial<ReportInfo>> = {
@@ -162,6 +165,7 @@ const status: FieldsOf<Omit<RunStatus, 'state'> & { state: RunStatus['state'] | 
   profile: { summary: '브라우저 프로필의 이름' },
   phase: PHASE,
   stopReason: STOP_REASON,
+  unattended: UNATTENDED,
   progress: {
     summary: '진행',
     fields: { casesDone: { summary: '끝난 케이스' }, casesTotal: { summary: '전체 케이스' }, percent: { summary: '백분율' }, actionsDone: { summary: '한 액션' } },

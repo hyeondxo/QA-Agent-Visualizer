@@ -3,7 +3,7 @@ import type { BoardResult, BoardRow, CoverageBoard, RunRef, Scope } from '../dae
 import { coverage } from './api.js';
 import { button, el, fold, long } from './dom.js';
 import type { Child, Section } from './dom.js';
-import { BOARD, when } from './labels.js';
+import { BOARD, UNCONFIRMED_LIST, when } from './labels.js';
 import { app, follow, goRecord, message, pages, showProblems, top } from './page.js';
 import { flat } from './text.js';
 
@@ -42,9 +42,9 @@ function rowOf(r: BoardRow, key: string): HTMLElement {
     el('td', {}, `[${r.id}] `, long(`${key}-title`, r.title),
       r.dropped && el('p', { class: 'hint' }, '목록에서 빠짐'),
       r.runTitle !== undefined && fold(`${key}-run-title`, '주행에서의 제목이 다름', () => [long(`${key}-run-title-text`, r.runTitle!)])),
-    el('td', {}, last ? el('span', { class: 'time' }, when(last.startedAt)) : '없음', aged(r) && el('p', {}, `${days}일보다 오래됨`), last && el('p', {}, long(`${key}-run`, last.name))),
+    el('td', {}, last ? el('span', { class: 'time' }, when(last.startedAt)) : '없음', aged(r) && el('p', {}, `${days}일보다 오래됨`), last?.unattended && el('p', { class: 'alone' }, '무인 주행'), last && el('p', {}, long(`${key}-run`, last.name))),
     el('td', {}, el('span', { class: 'history' }, ...r.history.flatMap((h, i): Child[] => {
-      const name = `${when(h.startedAt)} ${BOARD[h.result].text}${h.failedWithin ? ', 그 주행의 앞선 계획에서 실패함' : ''}${h.changed ? ', 계획이 바뀜' : ''}`;
+      const name = `${when(h.startedAt)} ${BOARD[h.result].text}${h.unattended ? ', 무인 주행' : ''}${h.failedWithin ? ', 그 주행의 앞선 계획에서 실패함' : ''}${h.changed ? ', 계획이 바뀜' : ''}`;
       const go = button([h.failedWithin && spot('fail'), spot(h.result)], openRun(h), { key: `${key}-history-${i}`, name });
       return [h.changed && el('span', { class: 'changed', role: 'img', 'aria-label': '계획이 바뀜' }), go];
     }))),
@@ -68,12 +68,15 @@ function summary(s: Scope, b: CoverageBoard): Section {
   const doubtful = rows.filter((r) => r.result === 'pass' && r.flagged).length;
   const old = rows.filter(aged).length;
   return {
-    key: 'summary', data: [keyOf(s), s.title, s.source, s.approved, s.runs, s.total, s.counts, b.older, failed, doubtful, days, old, readAt],
+    key: 'summary', data: [keyOf(s), s.title, s.source, s.approved, s.runs, s.total, s.counts, s.unattended, s.unconfirmed, s.ignoredList, b.older, failed, doubtful, days, old, readAt],
     build: () => el('section', { 'aria-label': '요약' },
+      s.unattended > 0 && el('p', { class: 'warn' }, `무인 주행의 결과 ${s.unattended}개. 사람이 계획서를 승인하지 않은 주행에서 나왔습니다`),
+      s.unconfirmed && el('p', { class: 'warn' }, `${UNCONFIRMED_LIST}입니다. 무인 주행에서만 썼습니다`),
+      s.ignoredList && el('p', { class: 'warn' }, '사람이 승인한 목록 뒤에 무인 주행이 다른 목록을 냈습니다. 여기서는 사람이 승인한 목록으로 셉니다'),
       el('h1', {}, s.name === undefined ? '범위 이름 없이 돌린 주행' : long('scope-title', s.title!)),
       s.name === undefined && el('p', {}, '대상 주소: ', long('scope-hosts', (s.hosts ?? []).join(', '))),
       s.source !== undefined && el('p', { class: 'hint' }, '목록이 온 곳: ', long('scope-source', s.source)),
-      s.approved ? el('p', {}, `범위 목록의 케이스 ${s.total}개 (${when(s.approved.startedAt)}에 연 주행에서 승인한 목록)`) : el('p', {}, `돌린 케이스 ${s.total}개`),
+      s.approved ? el('p', {}, `범위 목록의 케이스 ${s.total}개 (${when(s.approved.startedAt)}에 연 ${s.unconfirmed ? '무인 주행의' : '주행에서 승인한'} 목록)`) : el('p', {}, `돌린 케이스 ${s.total}개`),
       s.name === undefined && el('p', { class: 'warn' }, '대상 주소가 같은 주행을 묶었습니다. 다른 프로젝트가 섞였을 수 있습니다'),
       s.name === undefined && el('p', { class: 'warn' }, '범위 목록이 없어, 한 번도 돌리지 않은 케이스는 보이지 않습니다'),
       el('p', { class: 'hint' }, `본 주행 ${s.runs}개 · 더 오래되어 보지 않은 주행 ${b.older}개 · ${readAt}에 읽음`),

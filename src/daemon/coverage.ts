@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { breather } from '../core/breathe.js';
 import { parseCoverage } from '../core/coverage.js';
 import { pointsHere } from '../core/hosts.js';
@@ -17,6 +18,7 @@ const HISTORY = 5;
 const COUNTED: readonly string[] = ['finalized', 'stopped', 'agent_done'];
 
 const STOPPED_RUN = '멈춘 주행';
+const NOT_JUDGED = '무인 주행이라 판단하지 않음';
 const NO_MORE = '이 주행에서는 더 판단할 수 없습니다';
 const DROPPED_FAILED = '실패한 뒤 계획에서 빠짐';
 const RESET_FAILED = '실패한 뒤 계획이 바뀌고 다시 돌리지 않음';
@@ -50,6 +52,8 @@ export interface RunDigest {
   /** 승인된 주행에만 있다 */
   coverage?: CoverageList;
   approved: boolean;
+  /** 사람이 승인하지 않고 도구가 승인한 주행 */
+  unattended?: true;
   /** 이 주행에서 돌린 케이스. 도는 주행이면 비어 있다 */
   cases: CaseDigest[];
 }
@@ -146,6 +150,7 @@ export function digestOf(view: RunView, events: RunEvent[]): RunDigest {
   const coverage = config.coverage === undefined ? undefined : parseCoverage(config.coverage);
   return {
     runId, name: config.name, startedAt: at, phase, hosts: [...new Set(config.hosts)].sort(), approved, cases,
+    ...(config.unattended ? { unattended: true as const } : {}),
     ...(coverage && approved ? { coverage } : {}), // 승인되지 않은 목록은 쓰지 않는다. 요약은 메모리에 남으므로 싣지 않는다
   };
 }
@@ -157,6 +162,7 @@ export interface RunRef {
   runId: string;
   startedAt: string;
   current?: true;
+  unattended?: true;
 }
 
 export interface BoardRow {
@@ -183,6 +189,12 @@ export interface Scope {
   /** 이 목록을 승인한 주행 */
   approved?: RunRef;
   hosts?: string[];
+  /** 사람이 승인한 목록이 없어, 무인 주행이 낸 목록을 쓴 것 */
+  unconfirmed?: true;
+  /** 사람이 승인한 목록 뒤에 무인 주행이 다른 목록을 냈고, 그것은 쓰지 않음 */
+  ignoredList?: true;
+  /** 마지막 결과가 무인 주행에서 나온 케이스의 수. 목록에 없는 케이스도 센다 */
+  unattended: number;
   /** 결과를 센 주행의 수 */
   runs: number;
   /** 범위의 케이스 수. counts의 합과 같다 */
@@ -223,13 +235,17 @@ const failedIn = (runs: RunDigest[]): number => {
   return [...latest.values()].filter((r) => r === 'fail').length;
 };
 
-/** 그 이름으로 승인한 목록들. 새것이 앞이다 */
-const approvedLists = (runs: RunDigest[], name: string) => runs.flatMap((run) => (run.coverage?.name === name ? [{ run, list: run.coverage }] : []));
+/** 그 이름으로 승인한 목록들. 새것이 앞이다. 사람이 승인한 것이 하나라도 있으면 무인 주행의 것은 뺀다 */
+function approvedLists(runs: RunDigest[], name: string): { run: RunDigest; list: CoverageList }[] {
+  const all = runs.flatMap((run) => (run.coverage?.name === name ? [{ run, list: run.coverage }] : []));
+  const confirmed = all.filter(({ run }) => !run.unattended);
+  return confirmed.length > 0 ? confirmed : all;
+}
 
 export async function buildBoard({ runs, unread, older }: Digests, current: string | undefined, safe: Safe): Promise<CoverageBoard> {
   const breathe = breather();
   const counted = (r: RunDigest): boolean => COUNTED.includes(r.phase);
-  const ref = (r: RunDigest): RunRef => ({ runId: r.runId, startedAt: r.startedAt, ...(r.runId === current ? { current: true as const } : {}) });
+  const ref = (r: RunDigest): RunRef => ({ runId: r.runId, startedAt: r.startedAt, ...(r.runId === current ? { current: true as const } : {}), ...(r.unattended ? { unattended: true as const } : {}) });
   const groups = new Map<string, RunDigest[]>();
   for (const r of runs.filter((x) => x.approved)) {
     const key = JSON.stringify(r.coverage ? r.coverage.name : r.hosts);
@@ -272,7 +288,7 @@ export async function buildBoard({ runs, unread, older }: Digests, current: stri
       return {
         id: safe(id), title: safe(listed ?? c.title), result: c.result, flagged: doubts.length > 0 || renamed,
         ...(renamed ? { runTitle: safe(c.title) } : {}),
-        notes: [...doubts, ...(c.result === 'needs_human' && !canJudge ? [NO_MORE] : []), ...(run.phase === 'stopped' ? [STOPPED_RUN] : [])],
+        notes: [...doubts, ...(c.result === 'needs_human' && !canJudge ? [run.unattended ? NOT_JUDGED : NO_MORE] : []), ...(run.phase === 'stopped' ? [STOPPED_RUN] : [])],
         last: { ...ref(run), name: safe(run.name) },
         history: all.slice(0, HISTORY).map((h, i) => ({ ...ref(h.run), result: h.c.result, ...(changedAt(i) ? { changed: true as const } : {}), ...(h.c.notes.includes(FAILED_BEFORE) ? { failedWithin: true as const } : {}) })).reverse(),
       };
@@ -294,13 +310,17 @@ export async function buildBoard({ runs, unread, older }: Digests, current: stri
     const counts: Scope['counts'] = { pass: 0, fail: 0, unchecked: 0, needs_human: 0, none: 0 };
     const rows = areas.flatMap((a) => a.rows);
     for (const r of rows) counts[r.result]++;
+    const extra = latest ? others.map((r, i) => (once.has(rest[i]!) ? { ...r, dropped: true as const } : r)) : [];
+    const newest = group.find((r) => r.coverage);
     scopes.push({
       ...(latest ? {
         name: safe(latest.list.name), title: safe(latest.list.title), approved: ref(latest.run),
         ...(latest.list.source === undefined ? {} : { source: safe(latest.list.source) }),
+        ...(latest.run.unattended ? { unconfirmed: true as const } : {}),
+        ...(newest!.unattended && !isDeepStrictEqual(newest!.coverage, latest.list) ? { ignoredList: true as const } : {}),
       } : { hosts: hosts.map(safe) }),
-      runs: group.filter(counted).length, total: rows.length, counts, areas,
-      extra: latest ? others.map((r, i) => (once.has(rest[i]!) ? { ...r, dropped: true as const } : r)) : [],
+      runs: group.filter(counted).length, total: rows.length, counts, areas, extra,
+      unattended: [...rows, ...extra].filter((r) => r.last?.unattended).length,
     });
   }
   const going = runs.filter((r) => !counted(r));
@@ -320,6 +340,8 @@ export interface CoverageChange {
   renamed: (Named & { before: string })[];
   /** 대상 주소가 겹치는, 다른 이름으로 승인한 목록 */
   others: OtherList[];
+  /** 같은 이름의 목록을, 견준 주행 뒤에 무인 주행이 쓴 적이 있음. 사람이 승인한 것이 아니라 견주지 않는다 */
+  unattended?: true;
   unread: number;
   older: number;
   /** 읽지 못한 주행 가운데 견준 주행보다 새로운 것. 견줄 것이 없으면 모두다 */
@@ -336,6 +358,8 @@ export interface OtherList {
   failed: number;
   /** 견준 주행을 승인할 때에는 없던 목록. 이런 것이 있을 때만 확인을 요구한다 */
   fresh: boolean;
+  /** 무인 주행에서만 쓴 목록 */
+  unattended?: true;
 }
 
 /** 범위 목록 없이 연 주행의 승인 화면에 보일 것 */
@@ -369,7 +393,7 @@ const missingFrom = (other: Named[], cases: Named[]): Named[] => {
   return cases.filter((c) => !ids.has(c.id)).map(({ id, title }) => ({ id, title }));
 };
 
-export type Previous = Pick<CoverageChange, 'unread' | 'older' | 'newer' | 'others'> & {
+export type Previous = Pick<CoverageChange, 'unread' | 'older' | 'newer' | 'others' | 'unattended'> & {
   /** 견줄 주행. 목록 없이 연 주행이면 list가 없다 */
   last?: { list?: CoverageList; at: string };
 };
@@ -385,7 +409,9 @@ function meet(a: string[], b: string[]): boolean {
 export function previousList({ runs, unread, older }: Digests, { name, hosts }: { name?: string; hosts: string[] }, except: string): Previous {
   const approved = runs.filter((r) => r.approved && r.runId !== except);
   const near = approved.filter((r) => meet(r.hosts, hosts));
-  const last = (name === undefined ? near : approved).find((r) => r.coverage?.name === name);
+  // 무인 주행의 목록은 사람이 본 적이 없으므로 기준으로 삼지 않는다. 무인 주행으로 범위를 줄여 두고 확인을 피할 수 있다
+  const last = (name === undefined ? near : approved).find((r) => !r.unattended && r.coverage?.name === name);
+  const alone = name !== undefined && approved.some((r) => r.unattended && r.coverage?.name === name && (!last || r.runId > last.runId));
   const names = new Set(near.flatMap((r) => (r.coverage && r.coverage.name !== name ? [r.coverage.name] : [])));
   const missed = unread.filter((id) => id !== except);
   // 견준 주행을 승인할 때 이미 있었고 주소도 겹쳤으면, 사람이 그때 본 것이다
@@ -393,21 +419,22 @@ export function previousList({ runs, unread, older }: Digests, { name, hosts }: 
   return {
     unread: missed.length, older, newer: missed.filter((id) => !last || id > last.runId).length,
     others: [...names].map((other) => {
-      const { list } = approvedLists(approved, other)[0]!;
-      return { name: list.name, title: list.title, total: list.areas.reduce((n, a) => n + a.cases.length, 0), failed: failedIn(approved.filter((r) => r.coverage?.name === other)), fresh: !shown.has(other) };
+      const { list, run } = approvedLists(approved, other)[0]!;
+      return { name: list.name, title: list.title, total: list.areas.reduce((n, a) => n + a.cases.length, 0), failed: failedIn(approved.filter((r) => r.coverage?.name === other)), fresh: !shown.has(other), ...(run.unattended ? { unattended: true as const } : {}) };
     }),
+    ...(alone ? { unattended: true as const } : {}),
     ...(last ? { last: { at: last.startedAt, ...(last.coverage ? { list: last.coverage } : {}) } } : {}),
   };
 }
 
 /** cases는 이번 목록의 케이스. 목록 없이 열었으면 없다 */
-function changeOf({ last, unread, older, newer, others }: Previous, cases: Named[] | undefined, safe: Safe): CoverageChange {
+function changeOf({ last, unread, older, newer, others, unattended }: Previous, cases: Named[] | undefined, safe: Safe): CoverageChange {
   const before = cases && last?.list ? cleaned(last.list, safe).areas.flatMap((a) => a.cases) : undefined;
   const [added, removed, renamed] = cases && before ? [missingFrom(before, cases), missingFrom(cases, before), renamedIn(before, cases)] : [[], [], []];
   return {
-    ...(last ? { since: last.at } : {}), added, removed, renamed, unread, older, newer,
+    ...(last ? { since: last.at } : {}), added, removed, renamed, unread, older, newer, ...(unattended ? { unattended } : {}),
     others: others.map((o) => ({ ...o, name: safe(o.name), title: safe(o.title) })),
-    confirm: removed.length + renamed.length + newer > 0 || others.some((o) => o.fresh) || (!last && older > 0),
+    confirm: removed.length + renamed.length + newer > 0 || others.some((o) => o.fresh) || (!last && (older > 0 || unattended === true)),
   };
 }
 

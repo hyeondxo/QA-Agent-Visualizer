@@ -1,6 +1,6 @@
 // 화면과 보고서가 함께 쓰는 낱말. 색만으로 구분하지 않도록 모든 상태에 글이 있다.
 import type { BoardResult } from '../daemon/coverage.js';
-import type { ActionView, Attempt, CaseView, EngineFailure, ExpectationView, Failure, RunView, StepMark, Unverified } from '../core/state.js';
+import type { ActionView, Attempt, CaseView, EngineFailure, ExpectationView, Failure, HumanTurn, RunView, StepMark, Unverified } from '../core/state.js';
 import type { BlockReason, CaseResult, Judge, Phase, ProgramCheck, SceneShot, Shot, StopReason, Unseen } from '../core/types.js';
 
 export type Tone = 'pass' | 'fail' | 'run' | 'human' | 'wait' | 'unchecked';
@@ -35,6 +35,15 @@ export const PHASE: Record<Phase, Tag> = {
   finalized: { text: '마무리됨', tone: 'wait' },
   stopped: { text: '멈춤', tone: 'wait' },
 };
+
+/** 사람 없이 돈 주행임을 화면과 보고서의 맨 위에 알리는 글 */
+export const UNATTENDED = '무인 주행: 사람이 계획서를 승인하지 않았습니다';
+export const NOT_JUDGED = '무인 주행이라 판단하지 않음';
+export const UNCONFIRMED_LIST = '사람이 확인하지 않은 범위 목록';
+export const UNCONFIRMED_RUN = '이 주행의 범위 목록은 사람이 확인하지 않았습니다';
+
+/** 사람 차례에 돌아온 답 */
+export const ANSWERED: Record<NonNullable<HumanTurn['outcome']>, string> = { done: '사람이 함', cannot: '못 함', absent: '무인 주행이라 사람이 없음' };
 
 export const JUDGE: Record<Judge, string> = { program: '프로그램', agent: '에이전트', human: '사람' };
 

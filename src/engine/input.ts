@@ -45,6 +45,17 @@ export async function frameAllowed(frame: Frame, allowed: (url: string) => boole
   return (await frame.frameElement()).evaluate((el) => (el as HTMLIFrameElement).contentDocument !== null);
 }
 
+/** 글쇠를 받을 틀. 끼워진 틀에 초점이 있으면 그 틀이다 */
+export async function focusedFrame(frame: Frame): Promise<Frame> {
+  const active = await frame.evaluateHandle(() => {
+    let el = document.activeElement;
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+    return el;
+  });
+  const inner = await active.asElement()?.contentFrame();
+  return inner ? focusedFrame(inner) : frame;
+}
+
 /** 준비한 뒤 관문을 지나 그 자리에서 입력한다. 일시중지면 재개를 기다렸다가 준비부터 다시 한다 */
 export async function whenAllowed<P, T>(o: PerformOptions, address: () => string, prepare: () => Promise<P>, input: (prepared: P) => Promise<T>): Promise<T> {
   for (;;) {

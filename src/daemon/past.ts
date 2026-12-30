@@ -21,6 +21,8 @@ const RUN_ID = /^\d{8}-\d{6}-\d{3}-[0-9a-f]{6}$/;
 const MAX_LISTED = 50;
 /** 모아 보기가 보는, 계획서가 승인된 주행의 수. 승인되지 않은 주행은 에이전트가 혼자 얼마든지 열 수 있어 세지 않는다 */
 export const MAX_SEEN = 200;
+/** 무인 주행도 에이전트가 혼자 얼마든지 열 수 있으므로, 사람이 승인한 주행과 따로 이만큼까지만 본다. 넘은 것은 더 오래된 주행으로 센다 */
+export const MAX_UNATTENDED = 200;
 /** 승인되지 않은 것까지 모두 합쳐 읽는 수. 읽는 비용의 상한이다 */
 export const MAX_READ = 2_000;
 /** 기록 하나의 정상 상한은 글자 400만 개다. 이보다 크면 qav가 쓴 것이 아니다 */
@@ -75,6 +77,8 @@ interface Known {
   summary?: RunSummary;
   /** 모아 보기에 쓸 것. 기록이 깨졌거나, 어느 계획이 승인됐는지 믿을 수 없으면 없다 */
   digest?: RunDigest;
+  /** 상한을 넘은 무인 주행이라 요약을 버림. 범위 목록이 메모리에 쌓이지 않게 한다 */
+  skipped?: true;
 }
 
 /** 가리지 않은 요약. 기록이 그대로면 다시 읽지 않는다. 주행 하나를 한 번 읽어 목록과 모아 보기가 함께 쓴다 */
@@ -90,7 +94,7 @@ function knownRun(runId: string): Known {
     try {
       const events = readEvents(runId);
       const view = viewOf(runId, events);
-      known.summary = { runId, name: view.config.name, startedAt: view.startedAt, phase: view.phase };
+      known.summary = { runId, name: view.config.name, startedAt: view.startedAt, phase: view.phase, ...(view.config.unattended ? { unattended: true } : {}) };
       assertRevisions(events);
       known.digest = digestOf(view, events);
     } catch {
@@ -121,16 +125,27 @@ export async function readDigests(): Promise<Digests> {
   const unread: string[] = [];
   let read = 0;
   let seen = 0;
+  let alone = 0;
+  let skipped = 0;
   for (const runId of ids.slice(0, MAX_READ)) {
     if (seen === MAX_SEEN) break;
-    const { digest } = knownRun(runId);
-    if (digest) runs.push(digest);
-    else unread.push(runId);
-    if (!digest || digest.approved) seen++;
+    const known = knownRun(runId);
+    const { digest } = known;
+    const byTool = digest?.approved && digest.unattended;
+    if (known.skipped || (byTool && alone === MAX_UNATTENDED)) {
+      known.skipped = true;
+      delete known.digest;
+      skipped++;
+    } else {
+      if (digest) runs.push(digest);
+      else unread.push(runId);
+      if (byTool) alone++;
+      else if (!digest || digest.approved) seen++;
+    }
     read++;
     await breathe();
   }
-  return { runs, unread, older: ids.length - read };
+  return { runs, unread, older: ids.length - read + skipped };
 }
 
 /** 가린 뒤에 주소를 다듬고, 그 뒤에 드러난 것을 다시 가린다. 계획서와 범위 목록의 글은 기록할 때 주소를 다듬지 않는다 */

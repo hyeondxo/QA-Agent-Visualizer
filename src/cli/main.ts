@@ -2,6 +2,7 @@ import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { MAX_COVERAGE_BYTES } from '../core/coverage.js';
 import { profileDir } from '../core/paths.js';
+import { setUnattended } from '../core/unattended.js';
 import { KeyringSecretStore, secretNameProblem, secretProblem } from '../core/secrets.js';
 import type { SecretStore } from '../core/secrets.js';
 import { hostPatternProblem } from '../core/hosts.js';
@@ -123,6 +124,8 @@ const COMMANDS: Record<string, Run> = {
       ...(notionUrl === undefined ? {} : { notionUrl }),
       ...(uploadDir === undefined ? {} : { uploadDir: resolve(uploadDir) }),
       ...(coverage === undefined ? {} : { coverage: readCoverage(coverage) }),
+      ...(p.get('unattended') === undefined ? {} : { unattended: true }),
+      ...(p.get('headless') === undefined ? {} : { headless: true }),
     };
     return (await ensureDaemon(io.spawnDaemon ?? spawnDaemon)).call('POST', 'start', { config });
   },
@@ -187,6 +190,13 @@ const COMMANDS: Record<string, Run> = {
     if (!known) throw new CliError('usage', '등록되지 않은 이름입니다');
     secretsOf(io).remove(p.argument!);
     return { removed: p.argument };
+  },
+  unattended: async (p) => {
+    if (p.argument !== 'on' && p.argument !== 'off') throw new CliError('usage', 'on이나 off를 적어야 합니다');
+    setUnattended(p.argument === 'on');
+    const status = await (await Client.find())?.call('GET', 'status');
+    // 끈 사람이 이미 도는 것까지 멈춘 줄 알지 않게 한다
+    return { unattended: p.argument, ...(p.argument === 'off' && status?.unattended && status.state === 'active' ? { running: true } : {}) };
   },
   panel: async (_p, io) => (await ensureDaemon(io.spawnDaemon ?? spawnDaemon)).call('POST', 'panel'),
   'profile reset': async (p) => {
