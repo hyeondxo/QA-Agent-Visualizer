@@ -7,10 +7,10 @@ import { SecretUnavailableError } from '../core/redact.js';
 import type { Redactor } from '../core/redact.js';
 import type { SecretStore } from '../core/secrets.js';
 import type { CaseView, ExpectationView, RunView } from '../core/state.js';
-import type { ActionRequest, BlockReason, DialogNotice, Judge, Phase, Plan, RunConfig, RunEvent, RunEventBody, Shot, StopReason, Verdict } from '../core/types.js';
+import type { ActionRequest, BlockReason, DialogNotice, Judge, Phase, Plan, RunConfig, RunEvent, RunEventBody, SceneShot, Shot, StopReason, Unseen, Verdict } from '../core/types.js';
 import { cleanUrlsIn } from '../core/urls.js';
 import { EngineError, PausedError, StaleRefError, StoppedError } from '../engine/engine.js';
-import type { BrowserEngine, PerformOptions, PerformResult, Snapshot } from '../engine/engine.js';
+import type { BrowserEngine, PerformOptions, PerformResult, SnapElement, Snapshot } from '../engine/engine.js';
 import { bounded } from '../engine/errors.js';
 import { flat } from '../ui/text.js';
 import { AgentError, bad } from './errors.js';
@@ -21,6 +21,7 @@ import { assertSafeConfig, blank, freeText, isVerdict, parsedConfig, uploadFile,
 import { ended, Reporter } from './report.js';
 import type { ReportInfo } from './report.js';
 import { Shooter } from './shots.js';
+import { gapsOf, shownView, spread } from './spacing.js';
 import { closestLine, cut, trimSnapshot } from './trim.js';
 
 export { AgentError } from './errors.js';
@@ -57,7 +58,20 @@ export interface Notices extends BlockedNotice {
 }
 
 export type ActResult = { ok: boolean; error?: string; valueMatched?: false; url: string } & Notices;
-export type CheckOutcome = { verdict: Verdict; judge: Judge; actual?: string } | { scene: true };
+export type CheckOutcome = { verdict: Verdict; judge: Judge; actual?: string; clipped?: 'ellipsis' } | ({ scene: true } & SceneSize) | { unchecked: true; cause?: Unseen };
+/** 남긴 장면의 크기와, 다 담지 못한 까닭. 그림을 남기지 못했으면 그 까닭만 있다 */
+export type SceneSize = Pick<SceneShot, 'page' | 'clipped' | 'screenshotSkipped'>;
+/** 옮겨 적은 글(가린 것)과, 끼워진 틀 안의 글이면 그 틀의 주소 */
+export interface Flagged {
+  flagged: string;
+  frame?: string;
+}
+/** 계획의 어느 줄을 하는 것인지. 둘 다 있거나 둘 다 없어야 한다 */
+export interface StepOf {
+  caseId?: string;
+  /** 0부터 */
+  step?: number;
+}
 export type HumanAnswer = { status: 'waiting' } | { status: 'answered'; outcome: 'done' | 'cannot' };
 
 export interface RunStatus {
@@ -69,7 +83,11 @@ export interface RunStatus {
   phase: Phase;
   stopReason?: StopReason;
   progress: RunView['progress'];
+  /** 사람에게 청한 일. 답을 아직 에이전트에게 전하지 못했으면 사람이 답한 뒤에도 있다 */
   humanAsk?: string;
+  /** 그 청에 적은 케이스와 줄. 줄은 1부터이고, 다시 부를 때 그대로 적어야 같은 청이다 */
+  humanPlan?: { case: string; step: number };
+  humanAnswered?: true;
   returnMemo?: string;
   cases: Pick<CaseView, 'id' | 'title' | 'result'>[];
   blockedNavigations: string[];
@@ -80,6 +98,7 @@ const MAX_BLOCKED = 200;
 const MAX_BLOCKED_URL = 500;
 const MAX_DIALOGS = 200;
 const MAX_DIALOG_MESSAGE = 1000;
+const MAX_FLAG = 1000;
 
 /** 답하지 않는 브라우저를 기다리는 시간 */
 const READ_MS = 40_000;
@@ -90,6 +109,8 @@ const POINT_MS = 30_000;
 const GRACE_MS = 1_000;
 
 const PARTIAL_MESSAGE = '입력이 일부 나갔을 수 있습니다';
+
+const sizeOf = ({ page, clipped, screenshotSkipped }: SceneShot): SceneSize => ({ ...(page ? { page } : {}), ...(clipped ? { clipped } : {}), ...(screenshotSkipped ? { screenshotSkipped } : {}) });
 
 /** 있는 기록을 여는 길이 restore 하나뿐이도록, 밖에서 만들 수 없는 표 */
 const RESTORING = Symbol('restoring');
@@ -111,6 +132,8 @@ export class RunController {
   private omittedDialogs = 0;
   /** 마지막으로 모두 가려 둔 때의 비밀값 번호 */
   private warmed = 0;
+  /** 에이전트에게 마지막으로 돌려준 화면의 주소와 요소. 가리지 않은 것이다 */
+  private lastRead: { url: string; elements: Map<string, SnapElement> } | undefined;
   /** 에이전트에게 답을 전한 사람 차례의 수 */
   private deliveredTurns = 0;
 
@@ -162,7 +185,7 @@ export class RunController {
 
   /** 화면과 에이전트에게 보일 상태. 기록한 뒤에 등록한 비밀값도 가린다 */
   view(): RunView {
-    return this.redactor.deep(this.shown, STRUCTURAL, { lenient: true, remember: true });
+    return shownView(this.shown, this.redactor, { lenient: true });
   }
 
   /** 비밀값이 새로 등록되면 쌓인 글을 모두 다시 가려야 한다. view를 부르기 전에 쉬어 가며 해 두어 멈춤이 밀리지 않게 한다 */
@@ -220,17 +243,53 @@ export class RunController {
     return { status: 'approved' };
   }
 
-  snapshot(o: CallOptions = {}): Promise<Snapshot & Notices> {
+  /** 케이스와 줄을 적으면, 읽은 뒤에 그 줄을 읽기로 한 것으로 남긴다 */
+  snapshot(o: CallOptions & StepOf = {}): Promise<Snapshot & Notices> {
     return this.exclusive(o, async (signal) => {
+      const of = this.markable(o);
+      this.lastRead = undefined;
       this.shooter.forgetRefs();
       const raw = await this.reading('snapshot', this.o.engine.snapshot(), { ms: READ_MS, signal });
       const seen = this.redactor.deep(raw, new Set(['ref', 'role', 'url', 'truncated']), { clean: cleanUrlsIn });
       const tabs = raw.tabs.map((tab, i) => ({ ...seen.tabs[i]!, url: this.book.safeUrl(tab.url) }));
       const shown = trimSnapshot({ ...seen, url: this.book.safeUrl(raw.url), tabs });
+      this.lastRead = { url: raw.url, elements: new Map(raw.elements.slice(0, shown.elements.length).map((e) => [e.ref, e])) };
+      if (of) this.stepRead(of, shown.truncated);
       // 액션마다 한 번만 남긴다
       const last = this.events.findLast((e) => e.type === 'action_requested' || e.type === 'screen_truncated');
       if (shown.truncated && last?.type === 'action_requested') this.emit({ type: 'screen_truncated' });
       return { ...shown, ...this.takeNotices() };
+    });
+  }
+
+  /** 같은 줄은 한 번만 남긴다. 다 읽지 못했던 것을 온전히 읽었으면 다시 남긴다 */
+  private stepRead({ caseId, step }: Required<StepOf>, truncated: true | undefined): void {
+    const before = this.planCase(caseId).marks.filter((m) => m.by === 'read' && m.step === step);
+    if (before.some((m) => !m.truncated || truncated)) return;
+    this.emit({ type: 'step_read', caseId, step, ...(truncated ? { truncated } : {}) });
+  }
+
+  /**
+   * 화면에 에이전트에게 하는 지시처럼 보이는 글이 있다고 알린 것을 남긴다. 판정은 바꾸지 않는다.
+   * ref면 마지막으로 읽은 화면에서 그 요소의 글을 옮긴다. 그 뒤에 화면이 바뀌었어도, 대상 주소 목록 밖의 틀 안이어도 된다.
+   */
+  flag(caseId: string, what: { ref?: string; text?: string }, o: CallOptions = {}): Promise<Flagged> {
+    return this.exclusive(o, async () => {
+      this.planCase(caseId);
+      const { approvedRevision, flags } = this.state;
+      if ((what.ref === undefined) === (what.text === undefined)) throw bad('요소 번호와 글 가운데 하나만 있어야 합니다');
+      if (what.text !== undefined && blank(what.text)) throw bad('옮길 글이 비어 있습니다');
+      const element = what.ref === undefined ? undefined : this.lastRead?.elements.get(what.ref);
+      if (what.ref !== undefined && !element) throw new AgentError('stale', '마지막으로 읽은 화면에 없는 번호입니다. 화면을 다시 읽어 주세요');
+      const raw = element ? [element.name, element.value].filter((s) => s).join(': ') : freeText(what.text, '옮길 글');
+      if (blank(raw)) throw bad('그 요소에는 옮길 글이 없습니다');
+      const text = cut(this.book.safeText(raw), MAX_FLAG);
+      const url = this.book.safeUrl(element ? this.lastRead!.url : this.o.engine.currentUrl());
+      const frame = element?.frame === undefined ? {} : { frame: this.book.safeUrl(element.frame) };
+      if (!flags.some((f) => f.caseId === caseId && f.revision === approvedRevision && f.text === text)) {
+        this.emit({ type: 'screen_flagged', caseId, text, url, ...frame, ...(element ? {} : { typed: true }) });
+      }
+      return { flagged: text, ...frame };
     });
   }
 
@@ -357,13 +416,21 @@ export class RunController {
     });
   }
 
-  /** 사람이 판단할 항목은 판정 없이 부르면 지금 화면을 판단할 장면으로 남긴다 */
-  check(caseId: string, index: number, agent?: { verdict: Verdict; reason: string }, o: CallOptions = {}): Promise<CheckOutcome> {
+  /** 사람이 판단할 항목은 판정 없이 부르면 지금 화면을 판단할 장면으로 남긴다. unchecked는 판정이 아니라 확인하지 못했다고 남기는 것이다 */
+  check(caseId: string, index: number, agent?: { verdict: Verdict | 'unchecked'; reason: string }, o: CallOptions = {}): Promise<CheckOutcome> {
     return this.exclusive(o, async (signal) => {
       const expectation = this.expectation(caseId, index);
       if (expectation.verify === 'human' && agent) throw bad('사람이 판단할 항목입니다. 판정 없이 부르면 지금 화면을 장면으로 남깁니다');
+      if (agent?.verdict === 'unchecked') {
+        if (blank(agent.reason)) throw bad('확인하지 못한 까닭이 있어야 합니다');
+        const reason = freeText(agent.reason, '확인하지 못한 까닭');
+        await this.resumed(signal);
+        if (expectation.verdict) throw bad('이미 판정이 난 항목은 미확인으로 바꿀 수 없습니다');
+        this.emit({ type: 'check_unverified', caseId, index, reason });
+        return { unchecked: true };
+      }
       if (expectation.verify === 'agent') {
-        if (!isVerdict(agent?.verdict)) throw bad('판정(pass, fail)이 있어야 합니다');
+        if (!isVerdict(agent?.verdict)) throw bad('판정(pass, fail)이나 unchecked가 있어야 합니다');
         if (blank(agent!.reason)) throw bad('판정의 이유가 있어야 합니다');
         freeText(agent!.reason, '판정의 이유');
       }
@@ -374,39 +441,63 @@ export class RunController {
           if (this.expectation(caseId, index).verdict) throw bad('이미 사람이 판정한 항목입니다');
         };
         assertUndecided();
-        const shot = await this.captureScene(signal);
+        const shot = await this.captureWhole(signal);
         this.gate.assertGoing(signal);
         assertUndecided();
         this.emit({ type: 'scene_captured', caseId, index, ...shot });
-        return { scene: true };
+        return { scene: true, ...sizeOf(shot) };
       }
       if (expectation.verify === 'agent') {
         const shot = await this.captureScene(signal);
-        const { verdict, reason } = agent!;
+        const { reason } = agent!;
+        const verdict = agent!.verdict as Verdict;
         this.emit({ type: 'check_done', caseId, index, verdict, judge: 'agent', reason, ...shot });
         return { verdict, judge: 'agent' };
       }
       const seen = await this.reading('check', this.o.engine.check(expectation.how!, signal), { ms: CHECK_MS, signal, graceMs: GRACE_MS }, { caseId, index });
+      if (seen.unseen) {
+        this.emit({ type: 'check_unverified', caseId, index, cause: seen.unseen });
+        return { unchecked: true, cause: seen.unseen };
+      }
       const verdict = seen.ok ? 'pass' : 'fail';
-      const near = expectation.how!.kind === 'text' && seen.text !== undefined ? this.nearby(expectation.how!.value, seen.text) : '';
-      const actual = cut(this.book.safeText(seen.actual) + near, MAX_ACTUAL);
+      const parts = [this.legible(seen.actual, seen.spaced)];
+      if (expectation.how!.kind === 'text' && seen.text !== undefined) parts.push(...await this.nearby(expectation.how!.value, seen.text, signal));
+      // 띄운 글을 남기면, 갈라진 자리의 비밀값을 나중에 등록해도 가릴 수 없다. 붙은 글과 자리를 따로 남긴다
+      let before = 0;
+      const kept: number[] = [];
+      for (const p of parts) {
+        kept.push(...p.gaps.map((g) => before + g).filter((g) => g < MAX_ACTUAL));
+        before += p.text.length;
+      }
+      const text = cut(parts.map((p) => p.text).join(''), MAX_ACTUAL);
+      const actual = this.redactor.text(spread(text, kept));
+      const clipped = seen.ok && seen.clipped === true;
       const shot = await this.captureScene(signal);
-      this.emit({ type: 'check_done', caseId, index, verdict, judge: 'program', actual, ...shot });
-      return { verdict, judge: 'program', actual };
+      this.emit({ type: 'check_done', caseId, index, verdict, judge: 'program', actual: text, ...(kept.length ? { gaps: kept } : {}), ...(clipped ? { textClipped: true } : {}), ...shot });
+      return { verdict, judge: 'program', actual, ...(clipped ? { clipped: 'ellipsis' } : {}) };
     });
   }
 
+  /** 가린 붙은 글과, 화면에서 떨어져 보이는 자리. 붙은 글에 가릴 것이 있으면, 띄우다 갈라져 가려지지 않을 수 있으므로 띄우지 않는다 */
+  private legible(joined: string, spaced: string | undefined): { text: string; gaps: number[] } {
+    const text = this.book.safeText(joined);
+    return { text, gaps: spaced === undefined || text !== joined ? [] : gapsOf(joined, spaced) };
+  }
+
   /** 화면의 글이 너무 길어 가릴 수 없으면 붙이지 않는다 */
-  private nearby(want: string, text: string): string {
+  private async nearby(want: string, text: string, signal: AbortSignal): Promise<{ text: string; gaps: number[] }[]> {
     try {
       const line = closestLine(want, this.book.safeText(text));
-      return line === undefined ? '' : `. 가장 비슷한 줄: ${line}`;
+      if (line === undefined) return [];
+      const spaced = await bounded(this.o.engine.spaced(line), { ms: READ_MS, signal }).catch(() => undefined);
+      return [{ text: '. 가장 비슷한 줄: ', gaps: [] }, this.legible(line, spaced)];
     } catch {
-      return '';
+      return [];
     }
   }
 
-  endCase(caseId: string, o: CallOptions = {}): Promise<void> {
+  /** 끝내면서 장면을 찍었으면 그 크기를 돌려준다 */
+  endCase(caseId: string, o: CallOptions = {}): Promise<SceneSize> {
     return this.exclusive(o, async (signal) => {
       const { expectations } = this.planCase(caseId);
       await this.resumed(signal);
@@ -415,31 +506,37 @@ export class RunController {
         // 장면을 찍은 뒤에 에이전트나 사람이 화면을 바꿨으면 다시 찍는다. 앞의 장면도 기록에 남는다
         return x.verify === 'human' && !x.verdict && (!x.sceneAt || x.screenshotSkipped === 'failed' || x.actionsSince !== undefined || x.turnsSince !== undefined);
       };
+      let size: SceneSize = {};
       if (expectations.some((_, i) => needsScene(i))) {
-        const shot = await this.captureScene(signal);
+        const shot = await this.captureWhole(signal);
+        size = sizeOf(shot);
         this.gate.assertGoing(signal);
         expectations.forEach((_, index) => {
           if (needsScene(index)) this.emit({ type: 'scene_captured', caseId, index, ...shot });
         });
       }
       this.emit({ type: 'case_ended', caseId });
+      return size;
     });
   }
 
   /**
    * 사람에게 일을 청한다. 끊겼다 다시 불러도, 아직 전하지 못한 같은 청이 있으면 새로 청하지 않는다.
-   * 일시중지면 timeoutMs만큼만 재개를 기다리고, 청하지 못했으면 false를 돌려준다.
+   * 케이스와 줄을 적으면, 사람이 다 했다고 답했을 때 그 줄이 사람이 한 것으로 남는다. 일시중지면 timeoutMs만큼만 재개를 기다리고, 청하지 못했으면 false를 돌려준다.
    */
-  async requestHuman(ask: string, o: CallOptions & { timeoutMs?: number } = {}): Promise<boolean> {
+  async requestHuman(ask: string, o: CallOptions & StepOf & { timeoutMs?: number } = {}): Promise<boolean> {
     if (blank(ask)) throw bad('해 줄 일을 적어 주세요');
     freeText(ask, '해 줄 일');
+    const of = this.markable(o);
     const turns = this.state.humanTurns;
-    if (!this.halted && turns.length > this.deliveredTurns && turns.at(-1)!.ask === this.book.safeText(ask)) return true;
+    const last = turns.at(-1);
+    const same = last?.ask === this.book.safeText(ask) && last.caseId === of?.caseId && last.step === of?.step;
+    if (!this.halted && turns.length > this.deliveredTurns && same) return true;
     const ms = o.timeoutMs === undefined ? undefined : waitMs(o.timeoutMs);
     return this.exclusive(o, async (signal) => {
       if (!(await this.gate.whilePaused(signal, ms))) return false;
       await this.resumed(signal);
-      this.emit({ type: 'human_requested', ask });
+      this.emit({ type: 'human_requested', ask, ...of });
       this.deliveredTurns = this.state.humanTurns.length - 1;
       return true;
     });
@@ -482,17 +579,20 @@ export class RunController {
 
   /** 에이전트에게 돌려줄 요약. 화면과 달리 비밀값을 읽지 못하면 주지 않는다 */
   status(): RunStatus {
-    const { config, stopReason, humanAsk, returnMemo, progress, cases, blockedNavigations } = this.shown;
+    const { config, stopReason, humanTurns, returnMemo, progress, cases, blockedNavigations } = this.shown;
     const { runId, phase } = this.glance;
+    // 답한 뒤라도 에이전트가 그 답을 받지 못했으면 알린다. 모르고 다시 청하면 사람이 같은 일을 두 번 받는다
+    const turn = phase === 'human_turn' || (!ended(phase) && humanTurns.length > this.deliveredTurns) ? humanTurns.at(-1) : undefined;
+    const human = turn && { ...(turn.caseId === undefined ? {} : { humanPlan: { case: turn.caseId, step: turn.step! + 1 } }), ...(turn.outcome === undefined ? {} : { humanAnswered: true as const }) };
     // 답할 것만 가린다. 전체를 가리면 큰 주행에서 다른 요청이 밀린다
     const safe = this.redactor.deep({
       name: config.name, profile: config.profile,
-      ...(humanAsk === undefined ? {} : { humanAsk }),
+      ...(turn === undefined ? {} : { humanAsk: turn.ask }),
       ...(returnMemo === undefined ? {} : { returnMemo }),
       cases: cases.map(({ id, title, result }) => ({ id, title, result })),
       blockedNavigations: blockedNavigations.map((b) => b.url),
     }, STRUCTURAL, { remember: true });
-    return { state: ended(phase) ? 'ended' : 'active', runId, phase, progress, ...(stopReason ? { stopReason } : {}), ...safe };
+    return { state: ended(phase) ? 'ended' : 'active', runId, phase, progress, ...(stopReason ? { stopReason } : {}), ...human, ...safe };
   }
 
   /** 보고서와 그림의 자리. 끝나지 않은 주행이면 보고서를 만들지 않고 자리와 단계만 답한다 */
@@ -671,6 +771,21 @@ export class RunController {
     return found;
   }
 
+  /** 케이스와 줄을 함께 적었으면 승인된 계획에 있는 것인지 본다 */
+  private planStep({ caseId, step }: StepOf): Required<StepOf> | undefined {
+    if (caseId === undefined && step === undefined) return undefined;
+    if (caseId === undefined || step === undefined) throw bad('케이스와 계획 줄의 번호는 함께 적어야 합니다');
+    if (!Number.isInteger(step) || step < 0 || step >= this.planCase(caseId).steps.length) throw bad('그 케이스에 없는 계획 줄의 번호입니다');
+    return { caseId, step };
+  }
+
+  /** 읽거나 사람이 했다고 남길 줄. 끝낸 케이스에 뒤늦게 남기면 빈 줄이 채워진 것처럼 보이므로 받지 않는다 */
+  private markable(o: StepOf): Required<StepOf> | undefined {
+    const of = this.planStep(o);
+    if (of && this.planCase(of.caseId).ended) throw bad('이미 끝낸 케이스에는 계획 줄의 표시를 남길 수 없습니다. 케이스와 줄을 빼고 불러 주세요');
+    return of;
+  }
+
   private expectation(caseId: string, index: number): ExpectationView {
     const { expectations } = this.planCase(caseId);
     if (!Number.isInteger(index) || index < 0 || index >= expectations.length) throw bad('그 케이스에 없는 기대 결과의 번호입니다');
@@ -757,8 +872,13 @@ export class RunController {
     };
   }
 
-  /** 확인과 판단의 장면. 이 도구의 말풍선이 화면의 글을 가리면 판단을 그르치므로 숨기고 찍는다 */
+  /** 확인의 장면. 이 도구의 말풍선이 화면의 글을 가리면 판단을 그르치므로 숨기고 찍는다 */
   private captureScene(signal: AbortSignal): Promise<Shot> {
     return this.shooter.capture(`s${this.events.length + 1}`, signal, { hideMarks: true });
+  }
+
+  /** 사람이 판단할 장면. 되도록 창 밖까지 담는다 */
+  private captureWhole(signal: AbortSignal): Promise<SceneShot> {
+    return this.shooter.captureScene(`s${this.events.length + 1}`, signal);
   }
 }

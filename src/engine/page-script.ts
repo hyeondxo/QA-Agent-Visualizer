@@ -15,11 +15,17 @@ export type PageRequest =
   | { op: 'snapshot'; prefix: string; maxElements: number; maxChars: number }
   | { op: 'text' }
   | { op: 'fields'; prefix: string }
+  | { op: 'lines'; lines: string[]; want: string }
+  | { op: 'layout'; minArea?: number }
   | { op: 'find'; role: string; name: string };
 export interface PageResults {
   snapshot: { elements: PageElement[]; truncated: boolean };
   text: string;
   fields: { ref: string; value: string }[];
+  /** 준 줄을 화면에서 찾은 것. spaced는 떨어져 보이는 곳을 띄운 첫째 줄이고, whole과 clipped는 want가 온전히 보이는 곳과 줄임표로 잘린 곳의 수다 */
+  lines: { spaced?: string; whole: number; clipped: number };
+  /** 페이지의 크기, 보이는 넓이, 안에서 따로 스크롤해 가려진 부분이 있는 가장 큰 칸이 minArea(없으면 화면의 1/4)보다 큰지. minArea를 주면 끼워진 틀로 보고 틀 자신의 스크롤도 센다 */
+  layout: { width: number; height: number; area: number; inner?: 'large' | 'small' };
   /** receiving은 찾던 때에 화면을 아직 받는 중이었는지. 따로 물으면 그 사이에 다 와서 옛 결과와 섞인다 */
   find: { found: FoundElement[]; receiving: boolean };
 }
@@ -209,6 +215,180 @@ export function inPage({ request: r, attrs: { REF, PASSWORD } }: { request: Page
       if (value) fields.push({ el, value });
     });
     return fields.map(({ el, value }) => ({ ref: el.getAttribute(REF) ?? number(el, 'm'), value }));
+  }
+
+  if (r.op === 'layout') {
+    const root = document.documentElement;
+    const { body } = document;
+    const size = (key: 'Width' | 'Height'): number =>
+      Math.max(...[root, body].filter(Boolean).flatMap((el) => [el[`scroll${key}`], el[`offset${key}`], el[`client${key}`]]));
+    const area = innerWidth * innerHeight;
+    const min = r.minArea ?? area / 4;
+    const moves = (overflow: string): boolean => overflow === 'auto' || overflow === 'scroll';
+    const hides = (el: Element, more: (overflow: string) => boolean): boolean => {
+      const style = getComputedStyle(el);
+      return (more(style.overflowY) && el.scrollHeight - el.clientHeight > 10) || (more(style.overflowX) && el.scrollWidth - el.clientWidth > 10);
+    };
+    const rootStyle = getComputedStyle(root);
+    // html이 정하지 않으면 body의 overflow는 창의 스크롤이 된다
+    const bodyIsWindow = rootStyle.overflowX === 'visible' && rootStyle.overflowY === 'visible';
+    let inner: 'large' | 'small' | undefined;
+    const note = (large: boolean): void => void (inner = large || inner === 'large' ? 'large' : 'small');
+    if (r.minArea !== undefined && hides(root, (o) => o !== 'hidden' && o !== 'clip')) note(area >= min);
+    all((el) => {
+      if (inner === 'large' || el.tagName === 'INPUT' || (el === body && bodyIsWindow)) return;
+      const large = el.clientWidth * el.clientHeight >= min;
+      if ((large || inner === undefined) && (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) && visible(el) && hides(el, moves)) note(large);
+    });
+    return { width: size('Width'), height: size('Height'), area, ...(inner ? { inner } : {}) };
+  }
+
+  if (r.op === 'lines') {
+    // 빈칸을 뺀 글끼리 견준다. innerText가 넣거나 뺀 빈칸은 글 노드와 다르기 때문이다
+    const same = (c: string): string => (c.toLowerCase().length === c.length ? c.toLowerCase() : c);
+    const compact = (s: string): string => [...s.replace(/\s+/g, '')].map(same).join('');
+    const nodes: { node: Text; start: number; at: number[] }[] = [];
+    let page = '';
+    const walk = (node: Node): void => {
+      if (node.nodeType === Node.TEXT_NODE) {
+        const raw = node.nodeValue ?? '';
+        const at: number[] = [];
+        for (let i = 0; i < raw.length; i++) if (!/\s/.test(raw[i]!)) at.push(i);
+        if (at.length === 0) return;
+        nodes.push({ node: node as Text, start: page.length, at });
+        page += compact(raw);
+        return;
+      }
+      if (node.nodeType !== Node.ELEMENT_NODE || SKIP.has((node as Element).tagName) || isField(node as Element)) return;
+      (node as Element).shadowRoot?.childNodes.forEach(walk);
+      node.childNodes.forEach(walk);
+    };
+    if (document.body) walk(document.body);
+
+    interface Piece { node: Text; from: number; to: number; rects: DOMRect[]; start: number }
+    const rectsOf = (node: Node, from: number, to: number): DOMRect[] => {
+      const range = document.createRange();
+      range.setStart(node, from);
+      range.setEnd(node, to);
+      return [...range.getClientRects()].filter((b) => b.width > 0 && b.height > 0);
+    };
+    /** page의 [start, end)에 놓인 글 조각. 하나라도 그려지지 않았으면 없다 */
+    const pieces = (start: number, end: number): Piece[] | undefined => {
+      let lo = 0;
+      for (let hi = nodes.length - 1; lo < hi;) {
+        const mid = (lo + hi + 1) >> 1;
+        if (nodes[mid]!.start <= start) lo = mid;
+        else hi = mid - 1;
+      }
+      const out: Piece[] = [];
+      for (let i = lo; i < nodes.length && nodes[i]!.start < end; i++) {
+        const { node, start: own, at } = nodes[i]!;
+        const from = at[Math.max(0, start - own)]!;
+        const to = at[Math.min(at.length, end - own) - 1]! + 1;
+        const rects = node.parentElement?.checkVisibility({ checkVisibilityCSS: true }) === false ? [] : rectsOf(node, from, to);
+        if (rects.length === 0) return undefined;
+        out.push({ node, from, to, rects, start: Math.max(own, start) });
+      }
+      return out;
+    };
+    const sameLine = (a: DOMRect, b: DOMRect): boolean => Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > Math.min(a.height, b.height) / 2;
+    /** 두 조각 사이가 화면에서 떨어져 보이는지 */
+    const apart = (a: Piece, b: Piece): boolean => {
+      const last = rectsOf(a.node, a.to - 1, a.to).at(-1) ?? a.rects.at(-1)!;
+      const first = rectsOf(b.node, b.from, b.from + 1)[0] ?? b.rects[0]!;
+      return !sameLine(last, first) || Math.max(first.left - last.right, last.left - first.right) > 2;
+    };
+    const hostOf = (node: Node): Element | null => node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null;
+    const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
+    /** 그려졌지만 사람 눈에는 보이지 않는 글(투명, 1픽셀 칸, 잘라 숨김, 화면 왼쪽이나 위쪽 밖) */
+    const unseen = (p: Piece): boolean => {
+      const own = hostOf(p.node);
+      if (own && !own.checkVisibility({ checkOpacity: true })) return true;
+      let [x, y] = [scrollX, scrollY]; // 안쪽 칸을 되돌려 스크롤하면 보이는 글은 밖에 있는 것이 아니다
+      let fixed = false; // 창에 고정된 글은 바깥 칸이 자르지 않는다
+      for (let el = own; el; el = hostOf(el)) {
+        const style = getComputedStyle(el);
+        const clips = !fixed && (style.overflowX !== 'visible' || style.overflowY !== 'visible');
+        if (clips && el instanceof HTMLElement && el !== document.body && el !== document.documentElement && style.display !== 'inline' && style.display !== 'contents' && (el.clientWidth <= 1 || el.clientHeight <= 1)) return true;
+        const [top, right, bottom, left] = (/^rect\((.+)\)$/.exec(style.clip)?.[1] ?? '').split(/[\s,]+/).map(parseFloat);
+        if (right! - left! <= 1 || bottom! - top! <= 1) return true;
+        if (/^inset\((?:50|[5-9]\d|100)(?:\.\d+)?%|^circle\(0(?:px|%)?[ )]/.test(style.clipPath)) return true;
+        if (!fixed && el !== document.scrollingElement) [x, y] = [x + el.scrollLeft, y + el.scrollTop];
+        fixed ||= style.position === 'fixed';
+      }
+      // 오른쪽에서 왼쪽으로 쓰는 페이지는 왼쪽 밖도 스크롤해 갈 수 있다
+      return p.rects.every((b) => (!rtl && b.right + x <= 0) || b.bottom + y <= 0);
+    };
+    const drawnIn = new Map<Element, DOMRect[]>();
+    const canvas = document.createElement('canvas').getContext('2d');
+    const cutOff = (p: Piece): boolean => {
+      let inline = true; // 줄을 만드는 칸까지만 text-overflow가 듣는다
+      for (let el = p.node.parentElement ?? (p.node.getRootNode() as ShadowRoot).host; el; el = el.parentElement ?? (el.getRootNode() as ShadowRoot).host) {
+        const style = getComputedStyle(el);
+        const flows = style.display.startsWith('inline') || style.display === 'contents';
+        const hidden = style.overflowX === 'hidden' || style.overflowX === 'clip';
+        const clamp = style.webkitLineClamp !== 'none' && style.webkitLineClamp !== '' && style.overflowY !== 'visible' && el.scrollHeight > el.clientHeight + 1;
+        const ellipsis = inline && hidden && style.textOverflow.includes('ellipsis') && el.scrollWidth > el.clientWidth;
+        if (clamp || ellipsis) {
+          const box = el.getBoundingClientRect();
+          const left = box.left + el.clientLeft + parseFloat(style.paddingLeft);
+          const right = box.left + el.clientLeft + el.clientWidth - parseFloat(style.paddingRight);
+          const bottom = box.top + el.clientTop + el.clientHeight;
+          if (canvas) canvas.font = style.font;
+          const mark = canvas?.measureText('…').width ?? parseFloat(style.fontSize);
+          let drawn = drawnIn.get(el);
+          if (!drawn) {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            drawnIn.set(el, (drawn = [...range.getClientRects()]));
+          }
+          for (const b of p.rects) {
+            if (clamp && b.bottom > bottom + 1) return true;
+            const line = drawn.filter((d) => sameLine(d, b));
+            if (style.direction === 'rtl' ? line.some((d) => d.left < left - 1) && b.left < left + mark - 1 : line.some((d) => d.right > right + 1) && b.right > right - mark + 1) return true;
+          }
+        }
+        if (!flows) inline = false;
+      }
+      return false;
+    };
+
+    const want = compact(r.want);
+    let spaced: string | undefined;
+    let whole = 0;
+    let clipped = 0;
+    let left = 300; // 같은 글이 수천 번 있어도 화면을 오래 붙들지 않게 살피는 자리의 수
+    for (const line of r.lines) {
+      const target = compact(line);
+      if (!target) continue;
+      let tries = 0;
+      for (let at = page.indexOf(target); at >= 0 && tries < 200; at = page.indexOf(target, at + target.length), tries++) {
+        const parts = pieces(at, at + target.length);
+        if (!parts) continue;
+        if (spaced === undefined) {
+          const gaps = new Set(parts.flatMap((p, i) => (i > 0 && apart(parts[i - 1]!, p) ? [p.start - at] : [])));
+          let n = 0;
+          spaced = '';
+          for (const c of line) {
+            if (/\s/.test(c)) {
+              if (!spaced.endsWith(' ')) spaced += ' ';
+              continue;
+            }
+            if (gaps.has(n) && !spaced.endsWith(' ')) spaced += ' ';
+            spaced += c;
+            n += c.length;
+          }
+        }
+        // 온전히 보이는 곳이 하나라도 있으면 더 볼 것이 없다
+        for (let i = target.indexOf(want); want && i >= 0 && whole === 0 && left > 0; i = target.indexOf(want, i + want.length), left--) {
+          const found = pieces(at + i, at + i + want.length)!;
+          if (found.some(unseen)) continue;
+          if (found.some(cutOff)) clipped++;
+          else whole++;
+        }
+      }
+    }
+    return { ...(spaced === undefined ? {} : { spaced }), whole, clipped };
   }
 
   const found: FoundElement[] = [];

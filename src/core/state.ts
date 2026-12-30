@@ -1,5 +1,5 @@
 import type {
-  ActionRequest, BlockReason, CaseResult, DialogNotice, Judge, Phase, Plan, PlanCase, ProgramCheck, RunConfig, RunEvent, Shot, StopReason, Verdict,
+  ActionRequest, BlockReason, CaseResult, DialogNotice, Judge, Phase, Plan, PlanCase, ProgramCheck, RunConfig, RunEvent, SceneShot, Shot, StopReason, Unseen, Verdict,
 } from './types.js';
 import { caseKey } from '../ui/same.js';
 
@@ -9,10 +9,24 @@ export interface Attempt extends Shot {
   verdict: Verdict;
   judge: Judge;
   actual?: string;
+  /** 붙은 글 actual에서 화면에는 떨어져 보이는 자리. 보일 때는 가린 뒤에 띄우고 지운다 */
+  gaps?: number[];
   reason?: string;
+  textClipped?: true;
 }
 
-export interface ExpectationView extends Shot {
+/** 확인하지 못했다고 남긴 것 한 번. 판정이 아니다 */
+export interface Unverified {
+  at: string;
+  /** 에이전트가 적은 까닭 */
+  reason?: string;
+  /** 있으면 에이전트가 아니라 프로그램이 견줄 수 없었던 것이다 */
+  cause?: Unseen;
+  /** 프로그램이 볼 항목인데, 에이전트가 프로그램 확인을 한 번도 돌리지 않고 남김 */
+  skipped?: true;
+}
+
+export interface ExpectationView extends SceneShot {
   text: string;
   verify: 'program' | 'agent' | 'human';
   how?: ProgramCheck;
@@ -21,7 +35,12 @@ export interface ExpectationView extends Shot {
   verdict?: Verdict;
   judge?: Judge;
   actual?: string;
+  gaps?: number[];
   reason?: string;
+  /** 맞은 글이 화면에서는 줄임표로 잘려 보임 */
+  textClipped?: true;
+  /** 확인하지 못했다고 남긴 것들. verdict가 없으면 지금 미확인이다 */
+  unverified?: Unverified[];
   /** 지금까지의 모든 판정. 마지막 것이 위의 결과다 */
   attempts?: Attempt[];
   /** 앞서 실패한 적이 있는데 다시 확인해 지금은 통과임. 사람이 판단을 바꾼 것은 아니다 */
@@ -35,7 +54,7 @@ export interface ExpectationView extends Shot {
   /** 이 장면을 찍은 뒤 케이스를 끝내기 전에 있었던, 끝난 사람 차례의 수 */
   turnsSince?: number;
   /** 앞서 찍은 장면. 오래된 것이 앞이다 */
-  earlierScenes?: (Shot & { at: string })[];
+  earlierScenes?: (SceneShot & { at: string })[];
 }
 
 export interface ActionView extends Shot {
@@ -47,6 +66,8 @@ export interface ActionView extends Shot {
   /** interrupted는 입력이 나갔는지 알 수 없이 끊긴 것이다 */
   status: 'next' | 'done' | 'failed' | 'blocked' | 'interrupted';
   blockedReason?: BlockReason;
+  /** 케이스를 닫은 뒤에 한 것 */
+  afterEnd?: true;
   /** 막혔지만 입력은 나갔음(누른 뒤의 이동이 막힘) */
   inputSent?: true;
   error?: string;
@@ -61,14 +82,28 @@ export interface ActionView extends Shot {
   url?: string;
 }
 
+/** 에이전트가 액션이 아니라 읽기나 사람 차례로 했다고 남긴 계획 줄. 정말 그런 줄인지는 도구가 가리지 못한다 */
+export interface StepMark {
+  step: number;
+  by: 'read' | 'human';
+  at: string;
+  /** 읽은 화면이 너무 크거나 다 오지 않아 일부만 읽음 */
+  truncated?: true;
+}
+
 export interface CaseView {
   id: string;
   title: string;
   source?: string;
   steps: string[];
   result: CaseResult;
-  /** 액션을 하나도 하지 않고 통과함 */
+  /** 액션 없이 통과했고, 읽거나 사람이 했다는 온전한 표시가 없는 계획 줄이 있음 */
   noActions?: true;
+  /** 액션 없이 통과했고, 모든 계획 줄에 읽거나 사람이 했다는 온전한 표시가 있음 */
+  onlyLooked?: true;
+  /** 에이전트가 끝냈다고 알림 */
+  ended?: true;
+  marks: StepMark[];
   /** 이 번호의 계획부터 한 것만 결과에 쓰인다. 그 앞의 액션은 앞선 계획의 것이다 */
   sinceRevision: number;
   expectations: ExpectationView[];
@@ -89,12 +124,21 @@ export interface Failure {
   index?: number;
   /** 오류의 원문, 실제 값, 또는 판정의 이유 */
   detail?: string;
+  /** detail에서 화면에는 떨어져 보이는 자리 */
+  gaps?: number[];
   /** 같은 계획에서 다시 확인해 통과로 바뀜 */
   passedLater?: true;
 }
 
+/** 앞선 계획에서 미확인으로 남긴 것. 케이스를 바꾸거나 빼도 까닭이 사라지지 않는다 */
+export type PastUnverified = Unverified & Pick<Failure, 'revision' | 'caseId' | 'caseTitle' | 'text'> & {
+  index: number;
+  /** 같은 계획에서 뒤에 판정함 */
+  judgedLater?: true;
+};
+
 /** 입력 도중에 끊겨 결과를 모르는 액션 */
-export type Interrupted = Omit<Failure, 'kind' | 'index' | 'passedLater'>;
+export type Interrupted = Omit<Failure, 'kind' | 'index' | 'passedLater' | 'gaps'>;
 
 /** 승인하면 케이스가 어떻게 되는지. removed는 없어짐, recheck는 바뀌어 처음부터 다시 확인함 */
 type Affected<T> = T & { effect: 'removed' | 'recheck' };
@@ -125,6 +169,25 @@ export interface HumanTurn {
   url?: string;
   /** 청하기 전에 마지막으로 한 액션 */
   actionId?: string;
+  /** 계획 줄을 사람이 하는 것이면 그 케이스와 줄(0부터) */
+  caseId?: string;
+  step?: number;
+  /** caseId가 있으면, 그때 따르던 계획의 번호 */
+  revision?: number;
+}
+
+/** 에이전트가 지시처럼 보인다고 알린 화면의 글. 따랐는지는 도구가 알지 못한다 */
+export interface ScreenFlag {
+  at: string;
+  revision: number;
+  caseId: string;
+  caseTitle: string;
+  text: string;
+  url: string;
+  /** 끼워진 틀 안의 글이면 그 틀의 주소 */
+  frame?: string;
+  /** 도구가 화면에서 옮긴 것이 아니라 에이전트가 적은 글 */
+  typed?: true;
 }
 
 /** 화면 읽기나 확인이 도구나 브라우저의 오류로 끝난 것. 사이트의 실패가 아니다 */
@@ -137,6 +200,8 @@ export interface EngineFailure {
   /** 확인이었으면 어느 기대 결과인지 */
   caseId?: string;
   index?: number;
+  /** 확인이었으면 그때 따르던 계획의 번호 */
+  revision?: number;
 }
 
 /** 승인된 새 계획에서 빠진 케이스와, 거기서 한 액션 */
@@ -168,6 +233,8 @@ export interface RunView {
   pendingPlan?: PendingPlan;
   /** 지금의 케이스에 이어지지 않은, 앞선 계획에서의 실패 */
   priorFailures: Failure[];
+  /** 지금의 케이스에 이어지지 않은, 앞선 계획에서 미확인으로 남긴 것 */
+  priorUnverified: PastUnverified[];
   returnMemo?: string;
   humanAsk?: string;
   humanTurns: HumanTurn[];
@@ -178,6 +245,8 @@ export interface RunView {
   engineFailures: EngineFailure[];
   /** 상한을 넘어 기록하지 않은 대화 상자가 더 있음 */
   dialogsOmitted?: true;
+  /** 케이스를 바꾸거나 빼도 사라지지 않는다 */
+  flags: ScreenFlag[];
   cases: CaseView[];
   removedCases: RemovedCase[];
   progress: { casesDone: number; casesTotal: number; percent: number; actionsDone: number };
@@ -225,6 +294,10 @@ const reached = (a: ActionView): boolean => a.status === 'done' || a.status === 
 
 const FINISHED: CaseResult[] = ['pass', 'fail', 'unchecked', 'needs_human'];
 
+/** 계획의 번호가 붙은 표시 */
+type Mark = StepMark & { caseId: string; revision: number; pending?: true };
+
+const sceneShotOf = (e: SceneShot): SceneShot => ({ ...shotOf(e), page: e.page, clipped: e.clipped });
 const shotOf = (e: Shot): Shot => ({ screenshot: e.screenshot, screenshotSkipped: e.screenshotSkipped });
 
 /** 계획 줄과 기대 결과가 순서까지 똑같은지. 하나라도 다르면 액션도 판정도 이어받지 않는다 */
@@ -236,11 +309,13 @@ function buildCase(plan: PlanCase, revision: number, old: CaseState | undefined)
   return { plan, expectations: plan.expectations.map((e) => ({ ...e })), ended: false, sinceRevision: revision };
 }
 
-function caseView(c: CaseState, allActions: ActionView[], turns: HumanTurn[], phase: Phase, agentFinished: boolean): CaseView {
+function caseView(c: CaseState, allActions: ActionView[], turns: HumanTurn[], allMarks: Mark[], phase: Phase, agentFinished: boolean): CaseView {
   const { expectations } = c;
   const actions = allActions.filter((a) => a.request.caseId === c.plan.id);
   const relevant = actions.filter((a) => a.revision >= c.sinceRevision);
-  const touched = relevant.length > 0 || expectations.some((e) => e.at);
+  const own = allMarks.filter((m) => m.caseId === c.plan.id && m.revision >= c.sinceRevision);
+  const marks = own.filter((m) => !m.pending).map(({ step, by, at, truncated }): StepMark => ({ step, by, at, ...(truncated ? { truncated } : {}) }));
+  const touched = relevant.length > 0 || own.length > 0 || expectations.some((e) => e.at || e.unverified);
   const closed = c.ended || agentFinished || phase === 'stopped';
 
   const result = ((): CaseResult => {
@@ -251,7 +326,9 @@ function caseView(c: CaseState, allActions: ActionView[], turns: HumanTurn[], ph
     if (expectations.some((e) => !e.verdict)) return closed ? 'needs_human' : 'running';
     return 'pass';
   })();
-  const noActions = result === 'pass' && !relevant.some((a) => a.status === 'done' || a.inputSent);
+  const idle = result === 'pass' && !relevant.some((a) => !a.afterEnd && (a.status === 'done' || a.inputSent));
+  const marked = c.plan.steps.every((_, step) => marks.some((m) => m.step === step && !m.truncated));
+  const passedBy = !idle ? {} : marked ? { onlyLooked: true as const } : { noActions: true as const };
   const seen = expectations.map((x) => {
     const { sceneAt } = x;
     if (sceneAt === undefined) return x;
@@ -259,7 +336,7 @@ function caseView(c: CaseState, allActions: ActionView[], turns: HumanTurn[], ph
     const turnsSince = turns.filter((t) => t.endedAt !== undefined && t.endedAt > sceneAt && (c.endedAt === undefined || t.startedAt < c.endedAt)).length;
     return { ...x, ...(actionsSince ? { actionsSince } : {}), ...(turnsSince ? { turnsSince } : {}) };
   });
-  return { ...c.plan, result, ...(noActions ? { noActions } : {}), sinceRevision: c.sinceRevision, expectations: seen, actions };
+  return { ...c.plan, result, ...passedBy, ...(c.ended ? { ended: true as const } : {}), sinceRevision: c.sinceRevision, marks, expectations: seen, actions };
 }
 
 /** 사건을 처음부터 접어 화면에 보일 상태를 만든다. 같은 기록이면 언제나 같은 상태가 나온다 */
@@ -287,6 +364,10 @@ export function reduce(events: RunEvent[]): RunView {
   let afterTurn = false;
   const actions: ActionView[] = [];
   const failedChecks: Failure[] = [];
+  const leftUnverified: PastUnverified[] = [];
+  /** 사람이 했다고 답하지 않은 줄에는 pending이 있다 */
+  const marks: Mark[] = [];
+  const flags: ScreenFlag[] = [];
   /** 계획의 번호와 케이스 번호 → 그때의 제목 */
   const titles = new Map<string, string>();
 
@@ -294,7 +375,7 @@ export function reduce(events: RunEvent[]): RunView {
   const expectationOf = (caseId: string, index: number): ExpectationView | undefined =>
     Number.isInteger(index) ? cases.find((c) => c.plan.id === caseId)?.expectations[index] : undefined;
   /** 지금의 케이스에 이어진 실패인지. 아니면 앞선 계획의 실패로 따로 보인다 */
-  const isCurrent = (f: Interrupted): boolean => cases.some((c) => c.plan.id === f.caseId && f.revision >= c.sinceRevision);
+  const isCurrent = (f: Pick<Failure, 'caseId' | 'revision'>): boolean => cases.some((c) => c.plan.id === f.caseId && f.revision >= c.sinceRevision);
   const lastAction = (): { actionId?: string } => (actions.length ? { actionId: actions.at(-1)!.actionId } : {});
   const place = (): Place => (afterTurn ? { turn: humanTurns.length - 1 } : lastAction());
   const interruptPending = (): void => {
@@ -309,7 +390,7 @@ export function reduce(events: RunEvent[]): RunView {
       case 'plan_rejected':
         break;
       case 'engine_failed':
-        engineFailures.push({ at: e.at, during: e.during, error: e.error, ...(e.detail === undefined ? {} : { detail: e.detail }), ...(e.caseId === undefined ? {} : { caseId: e.caseId, index: e.index }), ...lastAction() });
+        engineFailures.push({ at: e.at, during: e.during, error: e.error, ...(e.detail === undefined ? {} : { detail: e.detail }), ...(e.caseId === undefined ? {} : { caseId: e.caseId, index: e.index, revision: approvedRevision }), ...lastAction() });
         break;
       case 'screen_truncated':
         if (actions.length) actions.at(-1)!.truncated = true;
@@ -338,7 +419,7 @@ export function reduce(events: RunEvent[]): RunView {
       case 'action_requested':
         interruptPending();
         afterTurn = false;
-        actions.push({ actionId: e.actionId, at: e.at, revision: approvedRevision, request: e.request, status: 'next' });
+        actions.push({ actionId: e.actionId, at: e.at, revision: approvedRevision, request: e.request, status: 'next', ...(cases.find((c) => c.plan.id === e.request.caseId)?.ended ? { afterEnd: true } : {}) });
         break;
       case 'action_done': {
         const action = actionOf(e.actionId);
@@ -358,26 +439,46 @@ export function reduce(events: RunEvent[]): RunView {
       case 'check_done': {
         const x = expectationOf(e.caseId, e.index);
         if (!x) break;
-        const { at, verdict, judge, actual, reason } = e;
+        const { at, verdict, judge, actual, gaps, reason, textClipped } = e;
         // 사람의 판정에는 스크린샷이 없으므로 앞서 남긴 장면을 지우지 않는다
-        Object.assign(x, { at, verdict, judge, actual, reason, ...(judge === 'human' ? {} : shotOf(e)) });
+        Object.assign(x, { at, verdict, judge, actual, gaps, reason, textClipped, ...(judge === 'human' ? {} : shotOf(e)) });
         x.retried = judge !== 'human' && verdict === 'pass' && x.attempts?.some((a) => a.verdict === 'fail') ? true : undefined;
-        x.attempts = [...(x.attempts ?? []), { at, verdict, judge, actual, reason, ...shotOf(e) }];
+        x.attempts = [...(x.attempts ?? []), { at, verdict, judge, actual, ...(gaps ? { gaps } : {}), reason, ...(textClipped ? { textClipped } : {}), ...shotOf(e) }];
+        for (const u of leftUnverified) if (u.caseId === e.caseId && u.index === e.index && isCurrent(u)) u.judgedLater = true;
         if (verdict === 'fail') {
           const { caseId, index } = e;
           const caseTitle = titles.get(`${approvedRevision}/${caseId}`)!;
-          failedChecks.push({ revision: approvedRevision, at, caseId, caseTitle, kind: 'expectation', text: x.text, index, detail: actual ?? reason });
+          failedChecks.push({ revision: approvedRevision, at, caseId, caseTitle, kind: 'expectation', text: x.text, index, detail: actual ?? reason, ...(gaps ? { gaps } : {}) });
         } else {
           for (const f of failedChecks) if (f.caseId === e.caseId && f.index === e.index && isCurrent(f)) f.passedLater = true;
         }
+        break;
+      }
+      case 'check_unverified': {
+        const { at, caseId, index, reason, cause } = e;
+        const x = expectationOf(caseId, index);
+        // 난 판정은 바꾸지 않는다. 미확인으로 덮으면 실패가 사라진다. 프로그램이 다시 견주려다 못 한 것은 그랬다고만 남긴다
+        if (!x || x.verify === 'human' || (x.verdict && !cause)) break;
+        const tried = x.unverified?.some((u) => u.cause) || engineFailures.some((f) => f.caseId === caseId && f.index === index && f.revision! >= cases.find((c) => c.plan.id === caseId)!.sinceRevision);
+        const left: Unverified = { at, ...(cause ? { cause } : { reason: reason ?? '', ...(x.verify === 'program' && !tried ? { skipped: true } : {}) }) };
+        x.unverified = [...(x.unverified ?? []), left];
+        leftUnverified.push({ ...left, revision: approvedRevision, caseId, caseTitle: titles.get(`${approvedRevision}/${caseId}`)!, text: x.text, index, ...(x.verdict ? { judgedLater: true } : {}) });
+        break;
+      }
+      case 'step_read':
+        marks.push({ caseId: e.caseId, revision: approvedRevision, step: e.step, by: 'read', at: e.at, ...(e.truncated ? { truncated: true } : {}) });
+        break;
+      case 'screen_flagged': {
+        const { at, caseId, text, url, frame, typed } = e;
+        flags.push({ at, revision: approvedRevision, caseId, caseTitle: titles.get(`${approvedRevision}/${caseId}`)!, text, url, ...(frame === undefined ? {} : { frame }), ...(typed ? { typed } : {}) });
         break;
       }
       case 'scene_captured': {
         scenes++;
         const x = expectationOf(e.caseId, e.index);
         if (!x || x.verdict) break;
-        if (x.sceneAt !== undefined) x.earlierScenes = [...(x.earlierScenes ?? []), { at: x.sceneAt, ...shotOf(x) }];
-        Object.assign(x, { at: e.at, scene: scenes, sceneAt: e.at, ...shotOf(e) });
+        if (x.sceneAt !== undefined) x.earlierScenes = [...(x.earlierScenes ?? []), { at: x.sceneAt, ...sceneShotOf(x) }];
+        Object.assign(x, { at: e.at, scene: scenes, sceneAt: e.at, ...sceneShotOf(e) });
         break;
       }
       case 'case_ended': {
@@ -396,11 +497,14 @@ export function reduce(events: RunEvent[]): RunView {
         break;
       case 'human_requested':
         afterTurn = true;
-        humanTurns.push({ ask: e.ask, startedAt: e.at, ...lastAction() });
+        humanTurns.push({ ask: e.ask, startedAt: e.at, ...lastAction(), ...(e.caseId === undefined ? {} : { caseId: e.caseId, step: e.step, revision: approvedRevision }) });
+        if (e.caseId !== undefined) marks.push({ caseId: e.caseId, revision: approvedRevision, step: e.step!, by: 'human', at: e.at, pending: true });
         phase = 'human_turn';
         break;
       case 'human_done':
         Object.assign(humanTurns.at(-1)!, { endedAt: e.at, outcome: e.outcome, url: e.url });
+        // 못 하겠다고 한 줄은 한 것으로 치지 않는다
+        if (e.outcome === 'done' && humanTurns.at(-1)!.caseId !== undefined) Object.assign(marks.at(-1)!, { at: e.at, pending: undefined });
         phase = 'running';
         break;
       case 'paused':
@@ -428,7 +532,7 @@ export function reduce(events: RunEvent[]): RunView {
     }
   }
 
-  const views = cases.map((c) => caseView(c, actions, humanTurns, phase, agentFinished));
+  const views = cases.map((c) => caseView(c, actions, humanTurns, marks, phase, agentFinished));
   const actionsThat = (status: ActionView['status']): Interrupted[] =>
     actions.filter((a) => a.status === status).map((a) => ({
       revision: a.revision,
@@ -486,6 +590,7 @@ export function reduce(events: RunEvent[]): RunView {
       changes: changesIn(pending),
     },
     priorFailures: failures.filter((f) => !isCurrent(f)),
+    priorUnverified: leftUnverified.filter((u) => !isCurrent(u)),
     returnMemo,
     humanAsk: phase === 'human_turn' ? humanTurns.at(-1)?.ask : undefined,
     humanTurns,
@@ -494,6 +599,7 @@ export function reduce(events: RunEvent[]): RunView {
     dialogs,
     engineFailures,
     ...(dialogsOmitted ? { dialogsOmitted } : {}),
+    flags,
     cases: views,
     removedCases,
     progress: {

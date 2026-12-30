@@ -109,7 +109,7 @@ it('일반 화면, 끼워진 틀, 새 탭, 파일 올리기를 명령만으로 �
   await act('fill', '3', 1, '카드 이름을 넣습니다', '--ref', await ref('textbox', '카드 이름'), '--text', '지어낸 이름');
   await act('click', '3', 2, '저장을 누릅니다', '--ref', await ref('button', '저장'));
   await ok('check', '--case', '3', '--expect', '1', '--verdict', 'pass', '--reason', '틀 안에 저장됨이 보임');
-  expect(await ok('check', '--case', '3', '--expect', '2')).toEqual({ scene: true });
+  expect(await ok('check', '--case', '3', '--expect', '2')).toEqual({ scene: true, page: { width: expect.any(Number), height: expect.any(Number) }, clipped: 'small_scroll' }); // 결제 틀 안에 스크롤이 있다
   await ok('case', 'end', '3');
 
   await act('click', '4', 1, '도움말을 누릅니다', '--ref', await ref('link', '도움말'));

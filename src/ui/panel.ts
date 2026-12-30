@@ -5,11 +5,11 @@ import type { State } from './api.js';
 import { changed, compare, fewerPrograms, renumbered } from './diff.js';
 import { button, draft, el, fold, lines, long, memo } from './dom.js';
 import type { Section } from './dom.js';
-import { counts, failureText, OMITTED, PHASE, STOPPED, tally, undecided, verifyText } from './labels.js';
+import { counts, failureText, FLAGS, FLAGS_HINT, OMITTED, PHASE, PRIOR_UNVERIFIED, STOPPED, tally, undecided, verifyText } from './labels.js';
 import { app, follow, message, showProblems, top } from './page.js';
-import { copyButton, dot, inputText, legend, line, priorFailure, row, said, summaryTable, tag, tags } from './rows.js';
+import { copyButton, dot, flagRow, inputText, legend, line, priorFailure, priorUnverified, row, said, summaryTable, tag, tags } from './rows.js';
 import { flat } from './text.js';
-import { timeline } from './timeline.js';
+import { scenes, timeline } from './timeline.js';
 
 const RECENT = 5;
 const sections = app();
@@ -70,12 +70,16 @@ const planCase = (c: PlanCase, i: number): HTMLElement => el('li', { class: 'pla
   el('p', { class: 'name' }, '기대 결과'),
   el('ol', {}, ...c.expectations.map((x, n) => el('li', {}, long(`expect-${i}-${n}`, x.text), el('p', { class: 'how' }, long(`how-${i}-${n}`, verifyText(x)))))));
 
+/** 목록이 막는 것이 창의 이동뿐임을 승인하는 사람에게 알린다 */
+const FRAMES = '이 목록은 창이 갈 곳만 정합니다. 화면에 끼워진 틀은 목록 밖의 주소여도 읽고 누를 수 있으며, 글 확인이 틀 안의 글로 통과할 수 있습니다. 비밀값은 등록된 사이트의 틀에만 넣고, 목록 밖의 틀에는 파일을 올리지 않습니다. 어느 틀에서 눌렀는지는 기록에 남지 않습니다.';
+
 function scope(view: UiState): HTMLElement {
   const { hosts, uploadDir, accounts, profile, notionUrl } = view.config;
   const list = (items: string[]): HTMLElement => el('ul', { class: 'plain' }, ...items.map((t, i) => el('li', {}, long(`${t.slice(0, 20)}-${i}`, t))));
   return el('section', { class: 'scope', 'aria-label': '승인하는 범위' },
     el('h2', {}, '승인하는 범위'),
     el('p', { class: 'name' }, '갈 수 있는 대상 주소'), list(hosts),
+    el('p', { class: 'hint' }, FRAMES),
     line('올릴 파일의 폴더', uploadDir === undefined ? '없음. 파일을 올릴 수 없습니다' : long('upload', uploadDir)),
     line('보고서를 적을 노션 페이지', notionUrl === undefined ? '없음. 노션에 적지 않습니다' : long('notion', notionUrl)),
     line('브라우저 프로필', long('profile', profile)),
@@ -127,7 +131,7 @@ function overview(view: UiState): Section {
   const n = tally(view);
   const { needs_human: waiting, unchecked } = counts(view).results;
   return {
-    key: 'overview', data: [view.progress, n, view.cases.map((c) => [c.id, c.result, c.noActions, c.expectations.map((x) => x.retried)])],
+    key: 'overview', data: [view.progress, n, view.cases.map((c) => [c.id, c.result, c.noActions, c.onlyLooked, c.expectations.map((x) => x.retried)])],
     build: () => el('section', { class: 'overview', 'aria-label': '진행률과 결과 요약' },
       el('p', { class: 'percent' }, `${percent}%`, el('span', {}, ` 케이스 ${casesTotal}개 중 ${casesDone}개 끝남. 판단 대기 케이스 ${waiting}개, 미확인 케이스 ${unchecked}개`)),
       el('progress', { max: '100', value: String(percent), 'aria-label': '진행률' }),
@@ -175,7 +179,7 @@ function nextAction(view: UiState): Section {
 
 function recent(view: UiState): Section {
   const items = view.cases
-    .flatMap((c) => timeline(view, c.actions, c.expectations, c.id).map((item) => ({ item, c })))
+    .flatMap((c) => [...timeline(view, c.actions, c.expectations, c.id), ...scenes(c)].map((item) => ({ item, c })))
     .filter(({ item }) => !(item.kind === 'action' && item.action.status === 'next'))
     .sort((a, b) => (a.item.at < b.item.at ? 1 : a.item.at > b.item.at ? -1 : 0))
     .slice(0, RECENT);
@@ -213,7 +217,16 @@ function byHand(view: UiState): Section {
   };
 }
 
-const priors = (view: UiState): Section[] => (view.priorFailures.length === 0 ? [] : [{
+const leftBefore = (view: UiState): Section[] => (view.priorUnverified.length === 0 ? [] : [{
+  key: 'prior-unverified', data: view.priorUnverified,
+  build: () => el('section', { class: 'priors', 'aria-label': PRIOR_UNVERIFIED },
+    fold('prior-unverified', `${PRIOR_UNVERIFIED} ${view.priorUnverified.length}개`,
+      () => [el('ul', { class: 'rows' }, ...view.priorUnverified.map((u, i) => priorUnverified(u, `prior-unverified-${i}`)))])),
+}]);
+
+const priors = (view: UiState): Section[] => [...failedBefore(view), ...leftBefore(view)];
+
+const failedBefore = (view: UiState): Section[] => (view.priorFailures.length === 0 ? [] : [{
   key: 'prior', data: view.priorFailures,
   build: () => {
     const passed = view.priorFailures.filter((f) => f.passedLater).length;
@@ -221,6 +234,13 @@ const priors = (view: UiState): Section[] => (view.priorFailures.length === 0 ? 
       fold('prior', `앞선 계획에서의 실패 ${view.priorFailures.length}건${passed ? ` (뒤에 통과로 바뀐 것 ${passed}건)` : ''}`,
         () => [el('ul', { class: 'rows' }, ...view.priorFailures.map((f, i) => priorFailure(f, `prior-${i}`)))]));
   },
+}]);
+
+const flags = (view: UiState): Section[] => (view.flags.length === 0 ? [] : [{
+  key: 'flags', data: view.flags,
+  build: () => el('section', { class: 'flags', 'aria-label': FLAGS }, fold('flags', `${FLAGS} ${view.flags.length}개`, () => [
+    el('p', { class: 'hint' }, FLAGS_HINT),
+    el('ul', { class: 'rows' }, ...view.flags.map((f, i) => flagRow(f, `flag-${i}`)))])),
 }]);
 
 const recordLink: Section = { key: 'record', data: 0, build: () => el('section', { 'aria-label': '전체 기록' }, openRecord()) };
@@ -272,15 +292,15 @@ function sectionsOf(view: UiState): Section[] {
         view.returnMemo !== undefined && line('되돌려 보낸 메모', lines('returned', view.returnMemo || '(메모 없음)'))) }, ...priors(view), recordLink];
     case 'awaiting_approval': {
       const parts = approval(view, view.pendingPlan!);
-      return [...parts.slice(0, -1), ...priors(view), recordLink, ...parts.slice(-1)];
+      return [...parts.slice(0, -1), ...flags(view), ...priors(view), recordLink, ...parts.slice(-1)];
     }
     case 'human_turn':
-      return [humanTurn(view), recent(view), ...omitted(view), ...priors(view), recordLink, legends];
+      return [humanTurn(view), recent(view), ...flags(view), ...omitted(view), ...priors(view), recordLink, legends];
     case 'running':
     case 'paused':
-      return [...(view.phase === 'paused' ? [pausedHint] : []), nextAction(view), recent(view), ...omitted(view), ...priors(view), byHand(view), recordLink, legends];
+      return [...(view.phase === 'paused' ? [pausedHint] : []), nextAction(view), recent(view), ...flags(view), ...omitted(view), ...priors(view), byHand(view), recordLink, legends];
     default:
-      return [ending(view), ...omitted(view), ...priors(view), legends];
+      return [ending(view), ...flags(view), ...omitted(view), ...priors(view), legends];
   }
 }
 

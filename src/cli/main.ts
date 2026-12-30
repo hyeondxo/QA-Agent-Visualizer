@@ -86,6 +86,14 @@ export function actionRequest(p: Parsed): ActionRequest {
   };
 }
 
+/** 읽거나 사람이 하는 계획 줄. 케이스와 줄을 함께 적었거나 둘 다 없어야 한다 */
+function stepOf(p: Parsed): { caseId?: string; step?: number } {
+  const caseId = p.get('case');
+  const step = p.get('step');
+  if ((caseId === undefined) !== (step === undefined)) throw new CliError('usage', '--case와 --step은 함께 적어야 합니다');
+  return caseId === undefined ? {} : { caseId, step: ordinal(step!, '--step') - 1 };
+}
+
 const COMMANDS: Record<string, Run> = {
   start: async (p, io) => {
     const uploadDir = p.get('upload-dir');
@@ -105,7 +113,10 @@ const COMMANDS: Record<string, Run> = {
     return (await connected()).call('POST', 'plan', { plan });
   },
   'plan wait': (p) => waitFor(p, 'plan/wait'),
-  snapshot: async () => (await connected()).call('POST', 'snapshot'),
+  snapshot: async (p) => {
+    const of = stepOf(p);
+    return (await connected()).call('POST', 'snapshot', of);
+  },
   act: async (p) => {
     const request = actionRequest(p);
     const { ok, error, ...rest } = await (await connected()).call('POST', 'act', { request });
@@ -120,8 +131,14 @@ const COMMANDS: Record<string, Run> = {
       caseId: p.get('case')!, index, ...(verdict === undefined ? {} : { verdict }), ...(reason === undefined ? {} : { reason }),
     });
   },
+  flag: async (p) => {
+    const ref = p.get('ref');
+    const text = p.get('text');
+    if ((ref === undefined) === (text === undefined)) throw new CliError('usage', '--ref와 --text 가운데 하나만 적어야 합니다');
+    return (await connected()).call('POST', 'flag', { caseId: p.get('case')!, ...(ref === undefined ? { text } : { ref }) });
+  },
   'case end': async (p) => (await connected()).call('POST', 'case-end', { caseId: p.argument! }),
-  human: (p) => waitFor(p, 'human', { ask: p.argument! }),
+  human: async (p) => waitFor(p, 'human', { ask: p.argument!, ...stepOf(p) }),
   done: (p) => waitFor(p, 'done', p.get('note') === undefined ? {} : { note: p.get('note') }),
   status: async () => {
     const client = await Client.find();

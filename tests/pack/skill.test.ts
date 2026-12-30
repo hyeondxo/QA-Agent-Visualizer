@@ -89,9 +89,9 @@ describe('지침과 실제 명령', () => {
   /** 옵션마다 지침에 적는 자리의 이름과, 거기에 채울 값 */
   const PLACES: Record<string, Record<string, string>> = {
     case: { '케이스 id': '1' }, step: { '할 일의 번호': '1' }, say: { '무엇을 하는지 한 문장': '합니다' }, url: { 주소: 'http://127.0.0.1/' },
-    ref: { '요소 번호': 'e12' }, text: { 글: '글', '고를 글': '글' }, secret: { '비밀값의 이름': 'demo-password' }, key: { 'Enter 같은 키': 'Enter' },
+    ref: { '요소 번호': 'e12' }, text: { 글: '글', '고를 글': '글', '그 글': '글' }, secret: { '비밀값의 이름': 'demo-password' }, key: { 'Enter 같은 키': 'Enter' },
     file: { '파일 경로': join(uploadDir, 'a.txt') }, tab: { '탭 번호': '0' }, expect: { '기대 결과의 번호': '1', 문장: '됩니다' },
-    verdict: { 'pass|fail': 'pass' }, reason: { '무엇을 보고 그렇게 판단했는지': '보았음' }, name: { '주행 이름': '연습' }, hosts: { '호스트,호스트': 'a.example,b.example' },
+    verdict: { 'pass|fail': 'pass' }, reason: { '무엇을 보고 그렇게 판단했는지': '보았음', '확인하지 못한 까닭': '볼 수 없음' }, name: { '주행 이름': '연습' }, hosts: { '호스트,호스트': 'a.example,b.example' },
     profile: { '프로필 이름': 'demo' }, account: { '계정 이름': 'demo' }, 'upload-dir': { 폴더: uploadDir }, notion: { 주소: 'https://notes.example/p' },
     unplanned: { 이유: '안내 창' }, note: { 까닭: '막힘' }, timeout: { 초: '30' },
   };
@@ -161,7 +161,7 @@ describe('지침과 실제 명령', () => {
   const identifiers = (text: string): string[] => inline(text).filter((s) => /^[a-z]+([A-Z_][A-Za-z]*)*$/.test(s));
 
   it('본문에 이름을 든 속성, 값, 코드가 모두 실제 목록에 있다', () => {
-    const known = new Set([...Object.values(REPLIES).flatMap((r) => vocabulary(r)), ...Object.keys(ERROR_CODES), 'code', 'message', 'qav', 'null', 'false', 'http', 'https', 'prompt', 'beforeunload', 'confirm', ...AGENT_COMMANDS.find((c) => c.name === 'act')!.argument!.split('|'), ...planWords, ...roles]);
+    const known = new Set([...Object.values(REPLIES).flatMap((r) => vocabulary(r)), ...Object.keys(ERROR_CODES), 'code', 'message', 'qav', 'sleep', 'echo', 'date', 'null', 'false', 'http', 'https', 'prompt', 'beforeunload', 'confirm', ...AGENT_COMMANDS.find((c) => c.name === 'act')!.argument!.split('|'), ...planWords, ...roles]);
     for (const word of identifiers(skill)) expect([...known], word).toContain(word);
     // 노션에 적는 지침은 qav report의 답만 본다
     for (const word of identifiers(notionReport)) expect([...vocabulary(REPLIES.report), 'qav'], word).toContain(word);
@@ -194,6 +194,31 @@ describe('지침과 실제 명령', () => {
     expect(first(section(skill, '막혔을 때'), '`code`')).toEqual(Object.keys(ERROR_CODES).sort());
   });
 
+  it('사람 차례를 이어받는 법에 status가 주는 청의 자리와 답한 표시가 있다', () => {
+    const table = Object.fromEntries(rows(section(skill, '시작하기 전에'), '`phase`').map(([phase, todo]) => [code(phase!)[0], todo!]));
+    const { case: id, step } = REPLIES.status.humanPlan.fields;
+    expect([id.summary, step.summary].join()).toMatch(/--case.*--step/);
+    for (const word of ['humanAsk', 'humanPlan', '--case', '--step']) expect(code(table.human_turn!), word).toContain(word);
+    expect(code(table.running!)).toContain('humanAnswered');
+    // 일시중지 절은 읽으라고 하기 전에 답부터 받으라고 한다
+    const paused = section(skill, '일시중지와 멈춤');
+    const [answer, reread] = [paused.indexOf('`humanAnswered`'), paused.indexOf('`running`이면 `qav snapshot`')];
+    expect(answer).toBeGreaterThan(-1);
+    expect(reread).toBeGreaterThan(answer);
+    expect(paused.slice(answer, reread)).toContain('`qav human`');
+  });
+
+  it('프로그램이 견줄 수 없었던 까닭과 그림을 남기지 못한 까닭을 빠짐없이 풀이한다', () => {
+    const text = section(skill, '4. 케이스를');
+    for (const word of ['cause', 'screenshotSkipped', ...Object.keys(REPLIES.check.cause.values), ...Object.keys(REPLIES.check.screenshotSkipped.values)]) expect(inline(text), word).toContain(word);
+  });
+
+  it('다 보이지 않았다는 답의 값을 빠짐없이 풀이하고, 미확인으로 남기는 모양을 적었다', () => {
+    const text = section(skill, '4. 케이스를');
+    for (const value of Object.keys({ ...REPLIES.check.clipped.values, ...REPLIES['case end'].clipped.values })) expect(inline(text), value).toContain(value);
+    expect(commandLines(skill).filter((l) => l.includes('--verdict unchecked'))).toHaveLength(1);
+  });
+
   it('plan-format.md의 JSON은 모두 실제 검사를 지나고, 표와 목록이 받아들이는 것과 같다', () => {
     const [whole, ...hows] = blocks(planFormat, 'json').map((b) => JSON.parse(b) as Record<string, unknown>);
     parsePlan(whole);
@@ -217,8 +242,8 @@ describe('허용하는 명령', () => {
   const guide = readFileSync('docs/agents.md', 'utf8');
   const bash = (names: string[]): string[] => names.map((n) => `Bash(qav ${n} *)`);
 
-  it('스킬의 allowed-tools는 에이전트용 명령 열 개뿐이다', () => {
-    expect(AGENT_RULES).toHaveLength(10);
+  it('스킬의 allowed-tools는 에이전트용 명령 열한 개뿐이다', () => {
+    expect(AGENT_RULES).toHaveLength(11);
     expect(field('allowed-tools')).toBe(bash(AGENT_RULES).join(' '));
   });
 

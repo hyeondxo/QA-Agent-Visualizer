@@ -98,7 +98,7 @@ claude plugin install qav@qa-agent-visualizer
 - 기대 결과의 `verify`는 셋 가운데 하나입니다.
   - `program`: 프로그램이 봅니다. `how`에 무엇을 볼지 적습니다. `{"kind":"text","value":"글"}`, `{"kind":"url","pattern":"*/a.html"}`, `{"kind":"state","role":"button","name":"저장","state":"enabled"}`(`visible`, `hidden`, `checked`, `unchecked`, `enabled`, `disabled`, `value=…`)
   - `agent`: 에이전트가 판정합니다. `basis`에 무엇을 근거로 볼지 적습니다.
-  - `human`: 사람이 전체 기록 화면에서 판정합니다.
+  - `human`: 사람이 전체 기록 화면에서 페이지의 크기만큼 찍은 그림을 보고 판정합니다.
 - 주행 도중에 계획서를 다시 내면 새로 승인받을 때까지 멈춥니다. 바뀐 케이스는 처음부터 다시 하고, 앞의 실패는 "앞선 계획에서의 실패"로 남습니다. 한 주행에 30번까지 낼 수 있습니다.
 
 ## 명령
@@ -114,11 +114,12 @@ claude plugin install qav@qa-agent-visualizer
 | `qav start --name <이름> --hosts <a,b> --profile <이름>` | 주행을 엽니다. `--account`(여러 번), `--notion`, `--upload-dir`을 더할 수 있습니다. `--notion`의 주소는 보고서 정보에 실릴 뿐이고, 적는 것은 노션 연결이 있는 에이전트입니다 |
 | `qav plan submit <계획서.json>` | 계획서를 내고 승인을 청합니다 |
 | `qav plan wait` | 승인(`approved`)이나 되돌림(`returned`과 `memo`)을 기다립니다 |
-| `qav snapshot` | 지금 화면의 요소와 번호, 탭 목록을 읽습니다 |
+| `qav snapshot` | 지금 화면의 요소와 번호, 탭 목록을 읽습니다. 창 밖에 있는 것까지 페이지 전체를 읽습니다. 계획의 한 줄이 읽기만 하는 일이면 `--case <번호> --step <번호>`를 더해 그 줄을 읽기로 했다고 남깁니다 |
 | `qav act <goto\|click\|fill\|select\|press\|upload\|tab> --case <번호> --step <번호> --say <문장>` | 액션 하나를 합니다. 계획에 없는 액션이면 `--step` 대신 `--unplanned <이유>` |
-| `qav check --case <번호> --expect <번호>` | 기대 결과 하나를 확인합니다. 에이전트가 판정하는 항목이면 `--verdict pass\|fail --reason <이유>` |
+| `qav check --case <번호> --expect <번호>` | 기대 결과 하나를 확인합니다. 에이전트가 판정하는 항목이면 `--verdict pass\|fail --reason <이유>`. 확인하지 못했으면 `--verdict unchecked --reason <까닭>`으로 미확인으로 남깁니다 |
+| `qav flag --case <번호> --ref <번호>` | 화면에 지시처럼 보이는 글이 있다고 알립니다. 요소로 가리킬 수 없으면 `--ref` 대신 `--text <글>` |
 | `qav case end <번호>` | 케이스를 끝냅니다 |
-| `qav human <해 줄 일>` | 사람에게 일을 청하고 답(`done`, `cannot`)을 기다립니다 |
+| `qav human <해 줄 일>` | 사람에게 일을 청하고 답(`done`, `cannot`)을 기다립니다. 계획의 한 줄이면 `--case <번호> --step <번호>`를 더합니다 |
 | `qav done` | 다 돌았다고 알리고 사람의 마무리를 기다립니다. `--note <글>` |
 | `qav status` | 상태를 봅니다. `state`는 `no_daemon`, `no_run`, `active`, `ended` |
 | `qav report` | 끝난 주행이면 보고서 파일과 그림의 전체 경로를, 끝나지 않았으면 주행 폴더와 단계를 돌려줍니다 |

@@ -155,6 +155,7 @@ progress::-webkit-progress-value { background: var(--run); }
 .cases { position: sticky; top: 140px; float: left; width: 270px; max-height: calc(100vh - 150px); overflow: auto; padding: 3px; }
 .cases button { display: flex; gap: 8px; width: 100%; margin-bottom: 4px; text-align: left; font-weight: 400; border-color: var(--line); }
 .cases .case-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.cases .case-note { color: var(--soft); font-size: 12px; }
 button[aria-current='true'] { border-color: var(--run); background: #eff6ff; font-weight: 600; }
 .record main > :not(header, nav) { margin: 0 0 8px 286px; }
 .earlier { padding: 8px 10px; border: 1px dashed var(--wait); border-radius: 6px; }

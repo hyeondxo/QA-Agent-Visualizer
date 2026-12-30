@@ -9,6 +9,7 @@ import { reduce } from '../core/state.js';
 import type { RunSummary, RunView } from '../core/state.js';
 import { bad } from './errors.js';
 import { STRUCTURAL } from './recorder.js';
+import { shownView } from './spacing.js';
 
 /** host.ts의 newRunId가 만드는 모양 */
 const RUN_ID = /^\d{8}-\d{6}-\d{3}-[0-9a-f]{6}$/;
@@ -42,7 +43,7 @@ export async function pastRun(runId: string, secrets: SecretStore): Promise<RunV
   const view = readRun(runId);
   const redactor = new Redactor(secrets);
   await redactor.warm(view, STRUCTURAL, true);
-  return redactor.deep(view, STRUCTURAL, { lenient: true, remember: true });
+  return shownView(view, redactor, { lenient: true });
 }
 
 /** 가리지 않은 요약. 기록이 그대로면 다시 읽지 않는다. 깨진 기록이면 summary가 없다 */

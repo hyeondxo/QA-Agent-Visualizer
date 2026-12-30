@@ -1,10 +1,10 @@
 import { join } from 'node:path';
 import { breather } from '../core/breathe.js';
 import type { Redactor } from '../core/redact.js';
-import type { CaseView, EngineFailure, ExpectationView, RunView } from '../core/state.js';
+import type { CaseView, EngineFailure, ExpectationView, RunView, Unverified } from '../core/state.js';
 import type { Shot } from '../core/types.js';
 import { cleanUrlsIn } from '../core/urls.js';
-import { actionTags, caseTags, clock, duringTurn, engineText, failureText, JUDGE, noShotText, OMITTED, passNotes, RESULT, retriedTag, sinceScene, STOPPED, tally, undoneSteps, verdictTag, verifyText, when } from '../ui/labels.js';
+import { actionTags, caseTags, clock, CUT_TEXT, duringTurn, engineText, failureText, FLAGS, FLAGS_HINT, JUDGE, leftUnverified, noShotText, OMITTED, PARTLY, passNotes, PRIOR_UNVERIFIED, readNote, RESULT, retriedTag, sceneText, sinceScene, STEPS_BY, stepsBy, STOPPED, tally, UNDONE, undoneSteps, unverifiedText, verdictTag, verifyText, when, whyUnverified } from '../ui/labels.js';
 import { flat } from '../ui/text.js';
 import { plain, short } from './markdown.js';
 import { withoutHome } from './paths.js';
@@ -40,15 +40,19 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
 
   const trouble = (list: EngineFailure[]): string[] => list.map((f) => `도구 오류: ${text(engineText(f))}`);
 
+  const why = (u: Unverified): string => `${whyUnverified(u).by}: ${text(whyUnverified(u).text)}`;
+
   const expectation = (c: CaseView, x: ExpectationView, index: number): string[] => {
     const tags = [x.verdict ? verdictTag(x.verdict).text : x.verify === 'human' ? RESULT.needs_human.text : RESULT.unchecked.text, retriedTag(x)?.text].filter((t) => t !== undefined);
     return [
-      `- **${tags.join(', ')}** (판정: ${JUDGE[x.judge ?? x.verify]}) ${text(x.text)}`,
+      `- **${tags.join(', ')}** (${x.verdict || x.verify === 'human' ? `판정: ${JUDGE[x.judge ?? x.verify]}` : unverifiedText(x)}) ${text(x.text)}`,
       ...(x.verdict === 'fail' && x.verify !== 'human' ? [`  - 기대: ${text(verifyText(x))}`] : []),
       ...(x.verdict === 'fail' && x.actual !== undefined ? [`  - 실제: ${text(x.actual)}`] : []),
       ...(x.verdict ? [] : trouble(view.engineFailures.filter((f) => f.caseId === c.id && f.index === index)).map((t) => `  - ${t}`)),
+      ...(x.textClipped ? [`  - ${CUT_TEXT}. 맞은 글: ${text(x.actual ?? '')}`] : []),
+      ...(x.unverified ?? []).map((u, i, all) => `  - ${leftUnverified(x) && i === all.length - 1 ? '' : u.cause ? '도구가 확인하지 못한 적이 있음. ' : '미확인으로 남긴 적이 있음. '}${why(u)}`),
       ...(x.reason !== undefined ? [`  - ${x.judge === 'human' ? '메모' : '이유'}: ${text(x.reason)}`] : []),
-      ...(x.verify === 'human' ? [picture(x, `[${c.id}] ${c.title} - 사람 판단: ${x.text}`), ...(sinceScene(x) ? [`  - ${sinceScene(x)}`] : [])]
+      ...(x.verify === 'human' ? [picture(x, `[${c.id}] ${c.title} - 사람 판단: ${x.text}`), ...(sceneText(x) ? [`  - ${text(sceneText(x)!)}`] : []), ...(sinceScene(x) ? [`  - ${sinceScene(x)}`] : [])]
         : x.verdict === 'fail' ? [picture(x, `[${c.id}] ${c.title} - 실패: ${x.text}`)] : []),
     ];
   };
@@ -99,7 +103,7 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
   ];
 
   if (view.cases.length) {
-    lines.push('', '| 번호 | 케이스 | 결과 |', '| --- | --- | --- |', ...await gather(view.cases, (c) => [`| ${text(c.id)} | ${text(c.title)} | ${passNotes(c).join(', ') || RESULT[c.result].text} |`]));
+    lines.push('', '| 번호 | 케이스 | 결과 |', '| --- | --- | --- |', ...await gather(view.cases, (c) => [`| ${text(c.id)} | ${text(c.title)} | ${[passNotes(c).join(', ') || RESULT[c.result].text, readNote(c)].filter(Boolean).join(', ')} |`]));
   }
 
   for (const c of view.cases) {
@@ -108,23 +112,38 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
     if (c.source !== undefined) lines.push('', `출처: ${text(c.source)}`);
     lines.push('', ...await gather(c.expectations, (x, i) => expectation(c, x, i)));
     const undone = undoneSteps(c);
-    if (undone.length) lines.push('', '액션이 없는 계획 줄', '', ...await gather(undone, (i) => [`- ${i + 1}번: ${text(c.steps[i]!)}`]));
+    for (const by of ['read', 'human'] as const) {
+      const steps = stepsBy(c, by);
+      if (steps.length) lines.push('', STEPS_BY[by], '', ...await gather(steps, ({ step, partly }) => [`- ${step + 1}번: ${text(c.steps[step]!)}${partly ? ` (${PARTLY})` : ''}`]));
+    }
+    if (undone.length) lines.push('', UNDONE, '', ...await gather(undone, (i) => [`- ${i + 1}번: ${text(c.steps[i]!)}`]));
     const mine = new Set(c.actions.map((a) => a.actionId));
     const unread = trouble(view.engineFailures.filter((f) => f.caseId === undefined && f.actionId !== undefined && mine.has(f.actionId)));
     if (unread.length) lines.push('', ...unread.map((t) => `- ${t}`));
     if (actions.length) lines.push('', '눈여겨볼 액션', '', ...actions);
   }
 
+  if (view.flags.length) {
+    lines.push('', `## ${FLAGS}`, '', FLAGS_HINT, '', ...await gather(view.flags, (f) => [
+      `- ${clock(f.at)} ${text(`[${f.caseId}] ${f.caseTitle}`)}: ${text(f.text)}`,
+      `  - ${f.typed ? '에이전트가 적은 글' : '도구가 화면에서 옮긴 글'}. 주소: ${text(f.url)}`,
+      ...(f.frame === undefined ? [] : [`  - 끼워진 틀: ${text(f.frame)}`]),
+    ]));
+  }
   if (view.priorFailures.length) {
     lines.push('', '## 앞선 계획에서의 실패', '');
     lines.push(...await gather(view.priorFailures, (f) =>
       [`- ${f.passedLater ? '**뒤에 통과로 바뀜** ' : ''}${text(failureText(f))}`, ...(f.detail === undefined ? [] : [`  - 실제: ${text(f.detail)}`])]));
   }
+  if (view.priorUnverified.length) {
+    lines.push('', `## ${PRIOR_UNVERIFIED}`, '');
+    lines.push(...await gather(view.priorUnverified, (u) => [`- ${text(failureText(u))}${u.judgedLater ? ' (그 계획에서 판정도 함)' : ''}`, `  - ${why(u)}`]));
+  }
   const removed: string[] = [];
   for (const c of view.removedCases) removed.push(...await notable(c, Infinity));
   if (removed.length) lines.push('', '## 빠진 케이스의 액션', '', ...removed);
   if (view.humanTurns.length) {
-    lines.push('', '## 사람 차례', '', ...await gather(view.humanTurns, (t, i) => [`- ${clock(t.startedAt)}~${t.endedAt ? clock(t.endedAt) : ''} ${text(t.ask)}`, ...duringTurn(view, i).map((d) => `  - ${text(d)}`)]));
+    lines.push('', '## 사람 차례', '', ...await gather(view.humanTurns, (t, i) => [`- ${clock(t.startedAt)}~${t.endedAt ? clock(t.endedAt) : ''} ${text(t.ask)}`, ...(t.caseId === undefined ? [] : [`  - ${text(`[${t.caseId}]`)}의 계획 ${t.step! + 1}번: ${t.outcome === undefined ? '답하지 않음' : t.outcome === 'done' ? '사람이 함' : '못 함'}`]), ...duringTurn(view, i).map((d) => `  - ${text(d)}`)]));
   }
   // 보고서는 다른 곳에 옮겨 적는 글이므로 이 컴퓨터의 경로를 적지 않는다
   lines.push('', '---', '', `주행 번호: ${view.runId}`, '');

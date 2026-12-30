@@ -1,6 +1,6 @@
 import type { ActionRequest, DialogNotice, ProgramCheck } from '../core/types.js';
 import { PausedError, StoppedError } from './engine.js';
-import type { BrowserEngine, CheckResult, LaunchOptions, PerformOptions, PerformResult, SnapElement, Snapshot, UploadFile } from './engine.js';
+import type { BrowserEngine, CheckResult, LaunchOptions, PerformOptions, PerformResult, Scene, SnapElement, Snapshot, UploadFile } from './engine.js';
 
 /** 한 점짜리 그림 */
 const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
@@ -41,6 +41,10 @@ export class FakeEngine implements BrowserEngine {
   performError?: Error;
   checkError?: Error;
   screenshotError?: Error;
+  /** 장면의 크기와, 다 담지 못한 까닭 */
+  sceneInfo: Omit<Scene, 'png'> = { page: { width: 1200, height: 900 } };
+  /** 붙은 줄과 띄운 줄 */
+  spacedLines: Record<string, string> = {};
   /** 스크린샷마다 표시를 숨기고 찍었는지 */
   readonly hidden: boolean[] = [];
   /** 관문과 입력 사이에 넣는 지연. 계약을 어긴 엔진을 흉내 낸다 */
@@ -137,6 +141,14 @@ export class FakeEngine implements BrowserEngine {
     this.hidden.push(o.hideMarks ?? false);
     this.onScreenshot?.();
     return PIXEL;
+  }
+
+  async scene(o: { maskRefs: string[] }): Promise<Scene> {
+    return { png: await this.screenshot({ ...o, hideMarks: true }), ...this.sceneInfo };
+  }
+
+  async spaced(line: string): Promise<string | undefined> {
+    return this.spacedLines[line];
   }
 
   currentUrl(): string {

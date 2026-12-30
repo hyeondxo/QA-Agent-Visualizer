@@ -1,6 +1,6 @@
 // 화면과 보고서가 함께 쓰는 낱말. 색만으로 구분하지 않도록 모든 상태에 글이 있다.
-import type { ActionView, Attempt, CaseView, EngineFailure, ExpectationView, Failure, RunView } from '../core/state.js';
-import type { BlockReason, CaseResult, Judge, Phase, ProgramCheck, Shot, StopReason } from '../core/types.js';
+import type { ActionView, Attempt, CaseView, EngineFailure, ExpectationView, Failure, RunView, StepMark, Unverified } from '../core/state.js';
+import type { BlockReason, CaseResult, Judge, Phase, ProgramCheck, SceneShot, Shot, StopReason, Unseen } from '../core/types.js';
 
 export type Tone = 'pass' | 'fail' | 'run' | 'human' | 'wait' | 'unchecked';
 export interface Tag {
@@ -87,6 +87,23 @@ export function verifyText(x: Pick<ExpectationView, 'verify' | 'how' | 'basis'>)
 const skipped = { secret_visible: '화면에 비밀값이 글자로 보여 스크린샷을 찍지 않았습니다', failed: '스크린샷을 찍지 못했습니다' };
 export const noShotText = (s: Shot): string => (s.screenshotSkipped ? skipped[s.screenshotSkipped] : '스크린샷이 없습니다');
 
+/** 그림에서 꽤 큰 부분이 빠졌음. 작은 칸의 스크롤은 흔하므로 글로만 알린다 */
+export const cutShort = (s: SceneShot): boolean => s.clipped !== undefined && s.clipped !== 'small_scroll';
+
+/** 장면에 얼마나 담겼는지. 도구가 알지 못하는 것까지 다 담았다고 하지 않는다. 그림을 남기지 못했거나 크기를 모르는 옛 기록이면 없다 */
+export function sceneText(s: SceneShot): string | undefined {
+  if (s.screenshot === undefined || !s.page) return undefined;
+  const size = `${s.page.width}×${s.page.height}`;
+  if (s.clipped === 'page_size') return `잘림: 페이지가 너무 커서 보이는 부분만 담았습니다(페이지 ${size})`;
+  if (s.clipped === 'inner_scroll') return `잘림: 안에서 따로 스크롤하는 칸이 있어 그 칸의 가려진 부분은 담지 못했습니다(페이지 ${size})`;
+  if (s.clipped === 'capture_failed') return `잘림: 페이지 전체를 찍지 못해 보이는 부분만 담았습니다(페이지 ${size})`;
+  const seen = `페이지 크기 ${size}만큼 담음.`;
+  return s.clipped === 'small_scroll' ? `${seen} 안에서 따로 스크롤하는 작은 칸이 있습니다. 그 칸의 가려진 부분은 담지 못했습니다` : `${seen} 안쪽 칸에 가려진 부분은 확인하지 못합니다`;
+}
+export const CUT_TEXT = '화면에서는 줄임표로 잘려 보임';
+export const FLAGS = '지시처럼 보이는 글(에이전트가 알림)';
+export const FLAGS_HINT = '대상 화면에 있다고 에이전트가 알린 글입니다. 따랐는지는 도구가 가리지 못하므로, 이 케이스의 액션에서 확인해 주세요.';
+
 /** 사이트의 실패와, 도구나 조작 때문에 생긴 일을 글로 구분한다 */
 export function actionTags(a: ActionView, view: Pick<RunView, 'dialogs' | 'blockedNavigations'>): Tag[] {
   const tags: Tag[] = [];
@@ -128,14 +145,56 @@ export function retriedTag(x: ExpectationView): Tag | undefined {
 export const passNotes = (c: CaseView): string[] => (c.result !== 'pass' ? [] : [
   ...(c.expectations.some((x) => x.retried) ? [AGAIN] : []),
   ...(c.noActions ? [NO_ACTIONS] : []),
+  ...(c.onlyLooked ? [ONLY_LOOKED] : []),
 ]);
 const AGAIN = '다시 확인해 통과';
 const NO_ACTIONS = '액션 없이 통과';
+const ONLY_LOOKED = '읽기나 사람 차례로만 통과';
+/** 액션을 섞어 통과했어도 읽기로 남긴 줄이 있으면 그 수. 정말 읽기만 하는 줄인지 도구가 가리지 못해 상세를 열지 않아도 보이게 한다 */
+export function readNote(c: CaseView): string | undefined {
+  const n = c.result === 'pass' && !c.onlyLooked ? stepsBy(c, 'read').length : 0;
+  return n ? `읽기로 남긴 줄 ${n}` : undefined;
+}
+/** 아직 판정하지 않았으면, 마지막으로 미확인으로 남긴 것 */
+export const leftUnverified = (x: ExpectationView): Unverified | undefined => (x.verdict ? undefined : x.unverified?.at(-1));
 
-/** 끝난 케이스에서, 브라우저에 나간 액션이 하나도 없는 계획 줄의 번호(0부터) */
+const UNSEEN: Record<Unseen, string> = {
+  frame: '답하지 않는 틀이 있어 맞는지 틀리는지 말할 수 없습니다',
+  loading: '화면을 아직 다 받지 못해 없다고 할 수 없습니다',
+  withheld: '비밀번호나 카드 칸의 값은 확인하지 않습니다',
+};
+/** 미확인의 까닭과, 그것을 누가 적었는지 */
+export const whyUnverified = (u: Unverified): { by: string; text: string } =>
+  (u.cause ? { by: '도구가 적은 까닭', text: UNSEEN[u.cause] } : { by: '에이전트가 적은 까닭', text: u.reason ?? '' });
+export function unverifiedTags(u: Unverified): Tag[] {
+  if (u.cause) return [{ text: '도구가 확인하지 못함', tone: 'unchecked' }];
+  return [{ text: '미확인으로 남김', tone: 'unchecked' }, ...(u.skipped ? [{ text: '프로그램 확인을 돌리지 않음', tone: 'human' as const }] : [])];
+}
+/** 판정이 없는 기대 결과가 왜 미확인인지. 판정한 것처럼 보이지 않게 한다 */
+export function unverifiedText(x: ExpectationView): string {
+  const u = leftUnverified(x);
+  if (!u) return '확인하지 않음';
+  return u.cause ? '도구가 확인하지 못함' : `${u.skipped ? '프로그램 확인을 돌리지 않고 ' : ''}에이전트가 미확인으로 남김`;
+}
+export const PRIOR_UNVERIFIED = '앞선 계획에서 미확인으로 남긴 것';
+
+/** 액션이 아닌 방법으로 했다고 남긴 계획 줄(0부터). partly는 화면을 다 읽지 못한 채로만 읽은 것이다 */
+export function stepsBy(c: CaseView, by: StepMark['by']): { step: number; partly: boolean }[] {
+  const marks = c.marks.filter((m) => m.by === by);
+  return c.steps.flatMap((_, step) => {
+    const own = marks.filter((m) => m.step === step);
+    return own.length ? [{ step, partly: own.every((m) => m.truncated) }] : [];
+  });
+}
+export const STEPS_BY: Record<StepMark['by'], string> = { read: '에이전트가 읽기로 했다고 남긴 계획 줄', human: '사람 차례로 했다고 남긴 계획 줄' };
+export const UNDONE = '한 기록이 없는 계획 줄';
+export const PARTLY = '화면을 다 읽지 못함';
+
+/** 끝난 케이스에서, 브라우저에 나간 액션도 읽거나 사람이 했다는 기록도 없는 계획 줄의 번호(0부터) */
 export function undoneSteps(c: CaseView): number[] {
   if (c.result === 'waiting' || c.result === 'running') return [];
-  const did = new Set(c.actions.filter((a) => a.revision >= c.sinceRevision && (a.status !== 'blocked' || a.inputSent)).map((a) => a.request.step));
+  const acted = c.actions.filter((a) => a.revision >= c.sinceRevision && (a.status !== 'blocked' || a.inputSent)).map((a) => a.request.step);
+  const did = new Set([...acted, ...c.marks.map((m) => m.step)]);
   return c.steps.flatMap((_, i) => (did.has(i) ? [] : [i]));
 }
 
@@ -149,11 +208,12 @@ export function caseTags(c: CaseView): Tag[] {
   return [
     RESULT[c.result],
     ...(c.noActions ? [{ text: NO_ACTIONS, tone: 'human' as const }] : []),
+    ...(c.onlyLooked ? [{ text: ONLY_LOOKED, tone: 'wait' as const }] : []),
     ...(c.expectations.some((x) => x.retried) ? [{ text: '다시 확인해 통과로 바뀜', tone: 'human' as const }] : []),
   ];
 }
 
-export const failureText = (f: Failure): string => `계획 ${f.revision}의 [${f.caseId}] ${f.caseTitle}: ${f.text}`;
+export const failureText = (f: Pick<Failure, 'revision' | 'caseId' | 'caseTitle' | 'text'>): string => `계획 ${f.revision}의 [${f.caseId}] ${f.caseTitle}: ${f.text}`;
 
 export interface Counts {
   total: number;
@@ -164,6 +224,12 @@ export interface Counts {
   /** 통과 가운데 앞서 실패했던 것과, 액션이 없던 것 */
   retried: number;
   noActions: number;
+  onlyLooked: number;
+  /** 케이스가 아니라 기대 결과의 수 */
+  unverified: number;
+  skipped: number;
+  unseen: number;
+  flags: number;
 }
 
 /** 화면과 보고서의 요약에 쓰는 수. 끊김과 막힘은 앞선 계획에서 한 것까지 센다 */
@@ -172,10 +238,12 @@ export function counts(view: RunView): Counts {
   for (const c of view.cases) results[c.result]++;
   const actions = [...view.cases, ...view.removedCases].flatMap((c) => c.actions);
   const having = (status: ActionView['status']): number => actions.filter((a) => a.status === status).length;
+  const left = view.cases.flatMap((c) => c.expectations).flatMap((x) => leftUnverified(x) ?? []);
   const noted = (note: string): number => view.cases.filter((c) => passNotes(c).includes(note)).length;
   return {
     total: view.cases.length, results, interrupted: having('interrupted'), blocked: having('blocked'), prior: view.priorFailures.length,
-    retried: noted(AGAIN), noActions: noted(NO_ACTIONS),
+    retried: noted(AGAIN), noActions: noted(NO_ACTIONS), onlyLooked: noted(ONLY_LOOKED),
+    unverified: left.filter((u) => !u.cause).length, skipped: left.filter((u) => u.skipped).length, unseen: left.filter((u) => u.cause).length, flags: view.flags.length,
   };
 }
 
@@ -188,7 +256,10 @@ export function tally(view: RunView): { results: Cell[]; apart: Cell[] } {
   const passing = (['waiting', 'running'] as const).filter((r) => n.results[r] > 0);
   return {
     results: [['전체 케이스', n.total], ...[...always, ...passing].map((r): Cell => [r === 'needs_human' ? '판단 대기 케이스' : RESULT[r].text, n.results[r]])],
-    apart: [[AGAIN, n.retried], [NO_ACTIONS, n.noActions], ['끊긴 액션', n.interrupted], ['막힌 액션', n.blocked], ['앞선 계획의 실패', n.prior]],
+    apart: [
+      [AGAIN, n.retried], [NO_ACTIONS, n.noActions], ['끊긴 액션', n.interrupted], ['막힌 액션', n.blocked], ['앞선 계획의 실패', n.prior],
+      ...([[ONLY_LOOKED, n.onlyLooked], ['미확인으로 남긴 기대 결과', n.unverified], ['돌리지 않은 프로그램 확인', n.skipped], ['도구가 확인하지 못한 기대 결과', n.unseen], [FLAGS, n.flags]] as Cell[]).filter(([, value]) => value > 0),
+    ],
   };
 }
 

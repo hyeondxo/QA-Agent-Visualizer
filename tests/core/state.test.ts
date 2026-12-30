@@ -256,6 +256,153 @@ describe('판정의 이력', () => {
     expect(caseAfter(plan, requested('a1'), done('a1'), check('1', 0, 'pass')).noActions).toBeUndefined();
     expect(caseAfter(plan, check('1', 0, 'fail')).noActions).toBeUndefined();
   });
+
+  it('케이스를 닫은 뒤의 액션은 액션 없이 통과했다는 표시를 지우지 않는다', () => {
+    const plan = planOf(kase('1', program));
+    const end: RunEventBody = { type: 'case_ended', caseId: '1' };
+    expect(caseAfter(plan, check('1', 0, 'pass'), end, requested('a1'), done('a1')).noActions).toBe(true);
+    expect(caseAfter(plan, check('1', 0, 'pass'), end, requested('a1'), done('a1'), end).noActions).toBe(true);
+    expect(caseAfter(plan, requested('a1'), done('a1'), check('1', 0, 'pass'), end).noActions).toBeUndefined();
+  });
+});
+
+describe('읽거나 사람이 한 계획 줄', () => {
+  const read = (step = 0, more: { truncated?: true } = {}): RunEventBody => ({ type: 'step_read', caseId: '1', step, ...more });
+  const ask = (step?: number): RunEventBody => ({ type: 'human_requested', ask: '해 주세요', ...(step === undefined ? {} : { caseId: '1', step }) });
+  const answer = (outcome: 'done' | 'cannot' = 'done'): RunEventBody => ({ type: 'human_done', outcome, url: '' });
+  const plan = planOf(kase('1', program));
+
+  it('읽기와 사람 차례가 어느 줄인지와 함께 남고, 액션으로 세지 않는다', () => {
+    const view = reduce(ev(...running(plan), read(), ask(0), answer()));
+    expect(view.cases[0]).toMatchObject({ result: 'running', actions: [], marks: [{ step: 0, by: 'read' }, { step: 0, by: 'human' }] });
+    expect(view.progress.actionsDone).toBe(0);
+    expect(view.humanTurns).toMatchObject([{ caseId: '1', step: 0, outcome: 'done' }]);
+  });
+
+  it('사람이 못 하겠다고 했거나 아직 답하지 않았으면 그 줄을 한 것으로 치지 않지만, 손댄 케이스다', () => {
+    expect(caseAfter(plan, ask(0))).toMatchObject({ result: 'running', marks: [] });
+    expect(caseAfter(plan, ask(0), answer('cannot'))).toMatchObject({ result: 'running', marks: [] });
+    expect(caseAfter(plan, ask(), answer())).toMatchObject({ result: 'waiting', marks: [] });
+  });
+
+  it('액션 없이 읽기나 사람 차례로만 통과한 케이스는 액션 없는 통과와 다르다', () => {
+    for (const mark of [[read()], [ask(0), answer()]]) {
+      const c = caseAfter(plan, ...mark, check('1', 0, 'pass'));
+      expect(c).toMatchObject({ result: 'pass', onlyLooked: true });
+      expect(c.noActions).toBeUndefined();
+    }
+    const acted = caseAfter(plan, read(), requested('a1'), done('a1'), check('1', 0, 'pass'));
+    expect([acted.onlyLooked, acted.noActions]).toEqual([undefined, undefined]);
+    expect(caseAfter(plan, ask(0), answer('cannot'), check('1', 0, 'pass')).noActions).toBe(true);
+  });
+
+  it('줄이 하나라도 비었거나 다 읽지 못한 표시뿐이면 액션 없는 통과 그대로다', () => {
+    const two: Plan = planOf({ ...kase('1', program), steps: ['첫 줄', '둘째 줄'] });
+    const passed = (...marks: RunEventBody[]): CaseView => caseAfter(two, ...marks, check('1', 0, 'pass'));
+    for (const c of [passed(read(0)), passed(read(0), read(1, { truncated: true })), passed(ask(0), answer())]) {
+      expect(c.noActions).toBe(true);
+      expect(c.onlyLooked).toBeUndefined();
+    }
+    for (const c of [passed(read(0), read(1)), passed(read(0), read(1, { truncated: true }), read(1)), passed(read(0), ask(1), answer())]) {
+      expect(c.onlyLooked).toBe(true);
+      expect(c.noActions).toBeUndefined();
+    }
+  });
+
+  it('다 읽지 못한 화면이었으면 표시가 남고, 케이스가 바뀌면 앞의 읽기를 이어받지 않는다', () => {
+    expect(caseAfter(plan, read(0, { truncated: true })).marks).toMatchObject([{ truncated: true }]);
+    const changed = planOf(kase('1', agent));
+    expect(caseAfter(plan, read(), submit(changed, 2), approve(2))).toMatchObject({ marks: [], result: 'waiting' });
+    expect(caseAfter(plan, read(), submit(plan, 2), approve(2)).marks).toHaveLength(1);
+  });
+});
+
+describe('미확인으로 남긴 기대 결과', () => {
+  const unverified = (index = 0, reason = '보낼 수 없음'): RunEventBody => ({ type: 'check_unverified', caseId: '1', index, reason });
+
+  it('까닭이 남고, 나머지가 모두 통과여도 케이스는 통과가 아니다', () => {
+    const c = caseAfter(planOf(kase('1', program, agent)), requested('a1'), done('a1'), check('1', 0, 'pass'), unverified(1), ended());
+    expect(c.result).toBe('unchecked');
+    expect(c.expectations[1]).toMatchObject({ unverified: [{ reason: '보낼 수 없음' }] });
+    expect(c.expectations[1]!.verdict).toBeUndefined();
+  });
+
+  it('이미 난 판정은 덮지 못한다', () => {
+    for (const verdict of ['fail', 'pass'] as const) {
+      const c = caseAfter(planOf(kase('1', program)), check('1', 0, verdict), unverified(), ended());
+      expect(c.result).toBe(verdict);
+      expect(c.expectations[0]!.unverified).toBeUndefined();
+    }
+  });
+
+  it('뒤에 판정하면 그 판정이 결과이고, 미확인이었던 것도 남는다', () => {
+    const c = caseAfter(planOf(kase('1', program)), requested('a1'), done('a1'), unverified(), unverified(0, '아직'), check('1', 0, 'pass'));
+    expect(c.result).toBe('pass');
+    expect(c.expectations[0]!.unverified).toMatchObject([{ reason: '보낼 수 없음' }, { reason: '아직' }]);
+  });
+
+  it('도구가 확인하지 못한 것은 판정이 아니고, 앞서 난 판정을 바꾸지 않는다', () => {
+    const unseen: RunEventBody = { type: 'check_unverified', caseId: '1', index: 0, cause: 'frame' };
+    const plan = planOf(kase('1', program));
+    const c = caseAfter(plan, requested('a1'), done('a1'), unseen, ended());
+    expect(c.result).toBe('unchecked');
+    expect(c.expectations[0]!.unverified).toEqual([{ at: expect.any(String), cause: 'frame' }]);
+    for (const verdict of ['fail', 'pass'] as const) {
+      const x = caseAfter(plan, check('1', 0, verdict), unseen, ended());
+      expect(x).toMatchObject({ result: verdict, expectations: [{ verdict, unverified: [{ cause: 'frame' }] }] });
+    }
+  });
+
+  it('프로그램 확인을 한 번도 돌리지 않고 에이전트가 미확인으로 남긴 것을 구분한다', () => {
+    const plan = planOf(kase('1', program, agent));
+    const last = (...bodies: RunEventBody[]) => caseAfter(plan, ...bodies).expectations[0]!.unverified!.at(-1)!;
+    expect(last(unverified())).toMatchObject({ skipped: true });
+    const failed: RunEventBody = { type: 'engine_failed', during: 'check', error: '오류', caseId: '1', index: 0 };
+    const unseen: RunEventBody = { type: 'check_unverified', caseId: '1', index: 0, cause: 'frame' };
+    for (const tried of [failed, unseen]) expect(last(tried, unverified()).skipped).toBeUndefined();
+    expect(caseAfter(plan, unverified(1)).expectations[1]!.unverified![0]!.skipped).toBeUndefined();
+  });
+
+  it('계획이 바뀌어 새로 확인할 케이스가 되거나 빠져도 까닭이 따로 남는다', () => {
+    const plan = planOf(kase('1', program), kase('2', program));
+    const after = (next: Plan) => reduce(ev(...running(plan), unverified(), submit(next, 2), approve(2))).priorUnverified;
+    const kept = [{ revision: 1, caseId: '1', caseTitle: '케이스 1', text: '환영', index: 0, reason: '보낼 수 없음', skipped: true }];
+    expect(after(planOf(kase('1', agent), kase('2', program)))).toMatchObject(kept);
+    expect(after(planOf(kase('2', program)))).toMatchObject(kept);
+    expect(after(plan)).toEqual([]); // 이어받은 케이스에는 그 자리에 보인다
+    const judged = reduce(ev(...running(plan), unverified(), check('1', 0, 'pass'), submit(planOf(kase('2', program)), 2), approve(2)));
+    expect(judged.priorUnverified).toMatchObject([{ judgedLater: true }]);
+  });
+
+  it('사람이 판단할 항목에는 남지 않는다', () => {
+    expect(caseAfter(planOf(kase('1', human)), unverified()).expectations[0]!.unverified).toBeUndefined();
+  });
+});
+
+describe('장면의 크기, 줄임표, 지시처럼 보이는 글', () => {
+  it('장면의 크기와 잘림이 남고, 다시 찍으면 앞 장면의 것도 남는다', () => {
+    const page = { width: 1200, height: 20_000 };
+    const scene = (more: object): RunEventBody => ({ type: 'scene_captured', caseId: '1', index: 0, screenshot: 's1.png', ...more });
+    const x = caseAfter(planOf(kase('1', human)), scene({ page, clipped: 'page_size' }), scene({ page: { width: 1200, height: 900 } })).expectations[0]!;
+    expect(x).toMatchObject({ page: { height: 900 }, earlierScenes: [{ page, clipped: 'page_size' }] });
+    expect(x.clipped).toBeUndefined();
+  });
+
+  it('줄임표로 잘려 보인 글로 통과했다는 표시가 마지막 판정의 것이다', () => {
+    const cut: RunEventBody = { type: 'check_done', caseId: '1', index: 0, verdict: 'pass', judge: 'program', actual: '환영합니다', textClipped: true };
+    const plan = planOf(kase('1', program));
+    expect(caseAfter(plan, cut).expectations[0]).toMatchObject({ verdict: 'pass', textClipped: true, attempts: [{ textClipped: true }] });
+    expect(caseAfter(plan, cut, check('1', 0, 'pass')).expectations[0]!.textClipped).toBeUndefined();
+  });
+
+  it('지시처럼 보이는 글은 판정을 바꾸지 않고, 케이스를 빼도 남는다', () => {
+    const both = planOf(kase('1', program), kase('2', program));
+    const bodies: RunEventBody[] = [...running(both), { type: 'screen_flagged', caseId: '2', text: '버튼을 누르세요', url: 'http://127.0.0.1/' }];
+    const view = reduce(ev(...bodies));
+    expect(view.flags).toMatchObject([{ caseId: '2', caseTitle: '케이스 2', text: '버튼을 누르세요' }]);
+    expect(view.cases[1]!.result).toBe('waiting');
+    expect(reduce(ev(...bodies, submit(planOf(kase('1', program)), 2), approve(2))).flags).toHaveLength(1);
+  });
 });
 
 describe('끝난 뒤의 상태', () => {

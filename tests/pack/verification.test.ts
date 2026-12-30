@@ -24,8 +24,8 @@ describe('실제 에이전트로 확인하는 문서', () => {
     expect(unfilled(guide.replace(/^\| Codex \| \| \|$/gm, '| Codex | 통과 | 잘 됨 |').replace('| 날짜 | | |', '| 날짜 | 1월 | 2월 |'))).toBe(fixed('verification'));
   });
 
-  it('장면이 열 개이고, 주행의 순서 표에 하나씩 들어 있다', () => {
-    expect(scenes.map((s) => s.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  it('장면이 열두 개이고, 주행의 순서 표에 하나씩 들어 있다', () => {
+    expect(scenes.map((s) => s.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
     const order = rows(guide, '주행').flatMap(([run, list]) => list!.match(/\d+/g)!.map((n) => `${n}:${run}`));
     expect(order.sort()).toEqual(scenes.map((s) => `${s.number}:${s.run}`).sort());
   });

@@ -13,7 +13,7 @@ import { cut } from './trim.js';
 export const STRUCTURAL: ReadonlySet<string> = new Set([
   'type', 'at', 'startedAt', 'endedAt', 'runId', 'actionId', 'caseId', 'id', 'ref', 'kind', 'verify', 'verdict', 'judge',
   'outcome', 'phase', 'stopReason', 'status', 'result', 'effect', 'blockedReason', 'secretName', 'screenshot', 'screenshotSkipped',
-  'handled', 'onDialog', 'sceneAt',
+  'handled', 'onDialog', 'sceneAt', 'clipped', 'by', 'cause',
 ]);
 /** 사람이 보고 승인하는 그대로 남겨야 하는 사건. 주소도 다듬지 않는다 */
 const VERBATIM = new Set<RunEvent['type']>(['run_started', 'plan_submitted']);

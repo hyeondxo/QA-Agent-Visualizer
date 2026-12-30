@@ -1,5 +1,5 @@
 import type { ReportInfo } from '../daemon/report.js';
-import type { ActResult, CheckOutcome, HumanAnswer, Notices, RunStatus } from '../daemon/run.js';
+import type { ActResult, CheckOutcome, Flagged, HumanAnswer, Notices, RunStatus, SceneSize } from '../daemon/run.js';
 import type { Snapshot } from '../engine/engine.js';
 
 /** 답의 속성 하나 */
@@ -102,11 +102,47 @@ const act: FieldsOf<ActResult> = {
   ...NOTICES,
 };
 
+const PAGE = {
+  summary: '남긴 장면의 페이지 크기(CSS 픽셀). 그림을 남기지 못했으면 없다',
+  fields: { width: { summary: '너비' }, height: { summary: '높이' } },
+} satisfies ReplyField;
+const SCENE_CLIPPED = {
+  page_size: '페이지가 너무 커서 장면에 보이는 부분만 담음',
+  capture_failed: '전체를 찍지 못해 장면에 보이는 부분만 담음',
+  inner_scroll: '안에서 따로 스크롤하는 큰 칸이 있어, 그 칸의 가려진 부분은 장면에 없음',
+  small_scroll: '안에서 따로 스크롤하는 작은 칸이 있어, 그 칸의 가려진 부분은 장면에 없음',
+};
+
+const SKIPPED = {
+  summary: '판단할 장면의 그림을 남기지 못한 까닭. 있으면 사람이 볼 그림이 없다',
+  values: { secret_visible: '비밀값이 화면에 글자로 보여 찍지 않음', failed: '찍지 못함' },
+} satisfies ReplyField;
+
+const caseEnd: FieldsOf<{ ended: boolean } & SceneSize> = {
+  ended: { summary: '케이스를 끝냄' },
+  page: PAGE,
+  clipped: { summary: '끝내면서 찍은 장면에 다 담지 못한 것', values: SCENE_CLIPPED },
+  screenshotSkipped: SKIPPED,
+};
+
+const flag: FieldsOf<Flagged> = {
+  flagged: { summary: '남긴 글. 비밀값은 가리고 길면 자른다' },
+  frame: { summary: '끼워진 틀 안의 글이면 그 틀의 주소' },
+};
+
 const check: FieldsOf<CheckOutcome> = {
   verdict: { summary: '판정', values: { pass: '통과', fail: '실패' } },
   judge: { summary: '판정한 쪽', values: { program: '프로그램', agent: '에이전트', human: '사람' } },
-  actual: { summary: '프로그램이 본 실제 값' },
+  actual: { summary: '프로그램이 본 실제 값. 화면에서 떨어져 보이는 글은 띄워 적는다' },
   scene: { summary: '사람이 판단할 장면을 남김' },
+  page: PAGE,
+  clipped: { summary: '다 보이지 않은 것', values: { ellipsis: '맞은 글이 화면에서는 줄임표로 잘려 보임. 판정은 그대로다', ...SCENE_CLIPPED } },
+  screenshotSkipped: SKIPPED,
+  unchecked: { summary: '판정하지 않고 미확인으로 남김. cause가 있으면 도구가 남긴 것이다. 앞서 난 판정이 있으면 그 판정이 그대로다' },
+  cause: {
+    summary: '프로그램이 견줄 수 없었던 까닭',
+    values: { frame: '답하지 않는 끼워진 틀이 있음', loading: '화면을 아직 다 받지 못해 없다고 할 수 없음', withheld: '비밀번호나 카드 칸의 값은 확인하지 않음' },
+  },
 };
 
 const human: FieldsOf<HumanAnswer> = {
@@ -130,7 +166,9 @@ const status: FieldsOf<Omit<RunStatus, 'state'> & { state: RunStatus['state'] | 
     summary: '진행',
     fields: { casesDone: { summary: '끝난 케이스' }, casesTotal: { summary: '전체 케이스' }, percent: { summary: '백분율' }, actionsDone: { summary: '한 액션' } },
   },
-  humanAsk: { summary: '사람에게 청한 일' },
+  humanAsk: { summary: '사람에게 청한 일. 답을 아직 받아 가지 않았으면 사람이 답한 뒤에도 있다' },
+  humanPlan: { summary: '그 청에 적은 계획 줄. 다시 부를 때 그대로 적는다', fields: { case: { summary: '--case에 적을 번호' }, step: { summary: '--step에 적을 번호' } } },
+  humanAnswered: { summary: '사람이 이미 답함. 같은 청을 다시 부르면 그 답이 온다' },
   returnMemo: { summary: '계획서를 되돌려 보내며 적은 글' },
   cases: {
     summary: '케이스마다의 결과',
@@ -145,5 +183,5 @@ const status: FieldsOf<Omit<RunStatus, 'state'> & { state: RunStatus['state'] | 
 
 /** 에이전트용 명령이 성공했을 때의 답 */
 export const REPLIES = {
-  start, 'plan submit': plan, 'plan wait': planWait, snapshot, act, check, 'case end': { ended: { summary: '케이스를 끝냄' } }, human, done, status, report: REPORT,
+  start, 'plan submit': plan, 'plan wait': planWait, snapshot, act, check, flag, 'case end': caseEnd, human, done, status, report: REPORT,
 } satisfies Record<string, ReplyFields>;
