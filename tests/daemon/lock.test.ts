@@ -95,7 +95,7 @@ describe('데몬 잠금', () => {
       })));
       expect(said.sort()).toEqual(['NO', 'NO', 'NO', 'NO', 'UP']);
     }
-  }, 15_000);
+  });
 
   it('데몬이 닫히면 잠금을 놓고, 앞의 데몬이 남긴 패널 폴더를 뜰 때 치운다', async () => {
     const first = await daemon();

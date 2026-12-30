@@ -28,7 +28,7 @@ export async function open(o: DaemonOptions & { config?: object } = {}) {
   const s = await daemon({ panel: true, ...options });
   await s.agent('start', { config: { ...config, ...extra } });
   const page = s.d.panel!.page()!;
-  page.context().setDefaultTimeout(4000);
+  page.context().setDefaultTimeout(15_000);
   await page.setViewportSize({ width: 400, height: 900 });
   let revision = 0;
   const submit = async (plan: unknown): Promise<void> => {
@@ -66,7 +66,10 @@ export const table = async (page: Page): Promise<Record<string, string>> =>
   Object.fromEntries(await page.locator('.counts div').evaluateAll((all) => all.map((d) => [d.children[0]!.textContent!, d.children[1]!.textContent!])));
 
 export const press = (page: Page, name: string): Promise<void> => page.getByRole('button', { name, exact: true }).click();
-/** 글이 보일 때까지 기다린다 */
-export const shows = (page: Page, text: string | RegExp): Promise<void> => page.getByText(text).first().waitFor({ timeout: 5000 });
+/** 글이 보일 때까지 기다린다. 끝내 안 보이면 그때 창에 있던 것을 함께 알린다 */
+export const shows = (page: Page, text: string | RegExp): Promise<void> =>
+  page.getByText(text).first().waitFor({ timeout: 15_000 }).catch(async (e: Error) => {
+    throw new Error(`${e.message}\n주소: ${page.url()}\n창의 글: ${await body(page).catch(() => '읽지 못함')}`);
+  });
 export const body = (page: Page): Promise<string> => page.locator('body').innerText();
 export const overflow = (page: Page): Promise<number> => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);

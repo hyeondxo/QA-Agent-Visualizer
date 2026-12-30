@@ -7,6 +7,7 @@ import { cleanUrlsIn } from '../core/urls.js';
 import { actionTags, caseTags, clock, duringTurn, engineText, failureText, JUDGE, noShotText, OMITTED, passNotes, RESULT, retriedTag, sinceScene, STOPPED, tally, undoneSteps, verdictTag, verifyText, when } from '../ui/labels.js';
 import { flat } from '../ui/text.js';
 import { plain, short } from './markdown.js';
+import { withoutHome } from './paths.js';
 
 export interface Report {
   markdown: string;
@@ -28,7 +29,7 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
   redactor.sync();
   const breathe = breather();
   // 계획서와 주행 이름은 승인한 그대로 기록하므로, 거기에 든 주소도 여기서 정리한다
-  const safe = (s: string): string => redactor.again(cleanUrlsIn(redactor.again(s)));
+  const safe = (s: string): string => withoutHome(redactor.again(cleanUrlsIn(redactor.again(s))));
   const text = (s: string): string => plain(short(safe(s)));
   const images: Report['images'] = [];
   const picture = (s: Shot, caption: string): string => {
@@ -107,7 +108,7 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
     if (c.source !== undefined) lines.push('', `출처: ${text(c.source)}`);
     lines.push('', ...await gather(c.expectations, (x, i) => expectation(c, x, i)));
     const undone = undoneSteps(c);
-    if (undone.length) lines.push('', `액션이 없는 계획 줄: ${undone.map((i) => `${i + 1}. ${text(c.steps[i]!)}`).join(', ')}`);
+    if (undone.length) lines.push('', '액션이 없는 계획 줄', '', ...await gather(undone, (i) => [`- ${i + 1}번: ${text(c.steps[i]!)}`]));
     const mine = new Set(c.actions.map((a) => a.actionId));
     const unread = trouble(view.engineFailures.filter((f) => f.caseId === undefined && f.actionId !== undefined && mine.has(f.actionId)));
     if (unread.length) lines.push('', ...unread.map((t) => `- ${t}`));
@@ -125,6 +126,7 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
   if (view.humanTurns.length) {
     lines.push('', '## 사람 차례', '', ...await gather(view.humanTurns, (t, i) => [`- ${clock(t.startedAt)}~${t.endedAt ? clock(t.endedAt) : ''} ${text(t.ask)}`, ...duringTurn(view, i).map((d) => `  - ${text(d)}`)]));
   }
-  lines.push('', '---', '', `기록 위치: ${runDir.includes('`') ? text(runDir) : `\`${runDir}\``}`, '');
+  // 보고서는 다른 곳에 옮겨 적는 글이므로 이 컴퓨터의 경로를 적지 않는다
+  lines.push('', '---', '', `주행 번호: ${view.runId}`, '');
   return { markdown: (await gather(lines, (l) => [redactor.again(l)])).join('\n'), images };
 }

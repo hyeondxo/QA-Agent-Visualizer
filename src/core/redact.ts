@@ -270,9 +270,14 @@ function search(source: EscapedText, { name, chars, spaced }: Pattern, buffers: 
       if (c === char) next.add(end, start);
     };
     budget.spend(current.positions.length);
+    let before = -2;
+    let earlier = 0;
     for (const p of current.positions) {
       start = current.start[p]!;
-      source.read(p, match);
+      // 앞자리가 같거나 더 앞선 시작으로 이미 더한 자리는 다시 더해도 달라지지 않는다
+      source.read(p, match, p === before + 1 && earlier <= start);
+      before = p;
+      earlier = start;
     }
     current.clear();
     [current, next] = [next, current];

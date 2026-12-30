@@ -314,9 +314,10 @@ describe('상태와 보고서', () => {
   });
 
   it('데몬이 없으면 start가 띄우고, 뜨지 않으면 daemon_failed다', async () => {
-    const spawned = vi.fn(() => void daemon());
+    const spawned = vi.fn((_found: AbortSignal) => void daemon());
     expect((await qav(START, { spawnDaemon: spawned })).code).toBe(0);
     expect(spawned).toHaveBeenCalledOnce();
+    expect(spawned.mock.calls[0]![0].reason).toBe(process.pid); // 찾은 데몬의 번호를 알린다
   });
 
   it('띄운 데몬이 바로 끝나면 시간 제한까지 기다리지 않고 알린다', async () => {

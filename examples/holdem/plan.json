@@ -1,0 +1,48 @@
+{
+  "title": "홀덤 웹 게임 짧은 주행",
+  "cases": [
+    {
+      "id": "1",
+      "title": "바로 시작으로 판을 염",
+      "source": "examples/holdem/README.md",
+      "steps": ["첫 화면으로 이동", "[바로 시작] 탭 누름", "닉네임에 시연 입력", "[혼자 바로 시작] 누름"],
+      "expectations": [
+        { "text": "새 판의 화면으로 이동한다", "verify": "program", "how": { "kind": "url", "pattern": "*/t/*" } },
+        { "text": "내 자리가 보인다", "verify": "program", "how": { "kind": "text", "value": "시연 (나)" } },
+        { "text": "나와 봇 3명이 남아 있다", "verify": "program", "how": { "kind": "text", "value": "남은 인원 4 / 4" } },
+        { "text": "봇 3명의 자리가 보인다", "verify": "agent", "basis": "화면 읽기에 나온 봇의 이름 셋" }
+      ]
+    },
+    {
+      "id": "2",
+      "title": "내 차례에 콜",
+      "source": "examples/holdem/README.md",
+      "steps": ["콜할 수 있는 내 차례를 기다려 콜 누름(체크만 되는 차례는 체크로 넘김)"],
+      "expectations": [
+        { "text": "행동 기록에 내 콜이 남는다", "verify": "program", "how": { "kind": "text", "value": "시연: 콜 " } },
+        { "text": "내 칩이 콜에 적힌 금액만큼 줄어든다", "verify": "agent", "basis": "누르기 전의 내 칩과 콜 버튼의 금액, 같은 핸드가 끝나기 전에 읽은 누른 뒤의 내 칩" }
+      ]
+    },
+    {
+      "id": "3",
+      "title": "내 차례에 폴드",
+      "source": "examples/holdem/README.md",
+      "steps": ["폴드할 수 있는 내 차례를 기다려, 폴드 버튼이 보이는지 먼저 확인한 뒤 폴드 누름(체크만 되는 차례는 체크로 넘김)"],
+      "expectations": [
+        { "text": "누르기 전에 폴드 버튼이 보인다", "verify": "program", "how": { "kind": "state", "role": "button", "name": "F1 폴드", "state": "visible" } },
+        { "text": "행동 기록에 내 폴드가 남는다", "verify": "program", "how": { "kind": "text", "value": "시연: 폴드" } },
+        { "text": "누른 뒤 폴드 버튼이 사라진다", "verify": "program", "how": { "kind": "state", "role": "button", "name": "F1 폴드", "state": "hidden" } },
+        { "text": "게임이 대신 한 폴드가 아니다", "verify": "agent", "basis": "누른 바로 뒤에 읽은 행동 기록의 내 폴드 줄에 (시간 초과)나 (자리 비움)이 없는지" }
+      ]
+    },
+    {
+      "id": "4",
+      "title": "테이블의 배치",
+      "source": "examples/holdem/README.md",
+      "steps": ["테이블 화면을 봄(누르지 않음)"],
+      "expectations": [
+        { "text": "자리, 카드, 칩, 글자가 서로 가리거나 잘리지 않는다", "verify": "human" }
+      ]
+    }
+  ]
+}

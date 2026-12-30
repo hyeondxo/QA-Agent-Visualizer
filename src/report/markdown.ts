@@ -1,8 +1,9 @@
 import { flat } from '../ui/text.js';
 
 const MAX_TEXT = 1_000;
-/** 링크나 부름, 다른 글의 번호로 바뀔 수 있는 낱말. 역슬래시로는 막지 못하므로 코드로 감싼다 */
-const LIVE = /[^\s|`]*(?::\/\/|www\.|@|#\d|\bGH-\d)[^\s|`]*/gi;
+const WORDS = /[^\s|`]+/g;
+/** 이것이 든 낱말은 링크나 부름, 다른 글의 번호로 바뀔 수 있다. 역슬래시로는 막지 못하므로 코드로 감싼다. 낱말로 먼저 나누지 않으면 긴 낱말에서 끝없이 느려진다 */
+const LIVE = /[:：][/／]{2}|www[.。．｡]|@|#\d|\bGH-\d/i;
 
 /**
  * 받은 글이 마크다운으로 읽히지 않고 글자로 남게 한다. 줄바꿈은 빈칸으로 바꿔 표와 목록을 깨지 않는다.
@@ -13,7 +14,8 @@ export function plain(text: string): string {
   const line = flat(text);
   let out = '';
   let from = 0;
-  for (const m of line.matchAll(LIVE)) {
+  for (const m of line.matchAll(WORDS)) {
+    if (!LIVE.test(m[0])) continue;
     out += `${escaped(line.slice(from, m.index))}\`${m[0]}\``;
     from = m.index + m[0].length;
   }

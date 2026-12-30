@@ -3,7 +3,8 @@ import type { Expectation, Plan, PlanCase, ProgramCheck } from './types.js';
 const MAX_TEXT = 4000;
 const MAX_ITEMS = 200;
 export const CASE_ID = /^[A-Za-z0-9._-]{1,32}$/;
-const STATES = ['visible', 'hidden', 'checked', 'unchecked', 'enabled', 'disabled'];
+/** how.state에 쓸 수 있는 것. 이 밖에 value=…도 된다 */
+export const STATES = ['visible', 'hidden', 'checked', 'unchecked', 'enabled', 'disabled'];
 
 /** 계획서나 주행 설정이 틀렸을 때의 오류. path는 틀린 자리다(예: cases[0].title). 받은 글은 문구에 넣지 않는다 */
 export class PlanError extends Error {

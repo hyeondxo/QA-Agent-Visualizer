@@ -38,7 +38,7 @@ describe('읽는 사이에 바뀐 계획서', () => {
     await press(page, '승인');
     await expect.poll(phase).toBe('running');
     // 브라우저를 띄우고 1초 기다림을 두 번 겪어 혼자 돌려도 4초쯤 걸린다
-  }, 15_000);
+  });
 
   it('확인하기 전에 또 바뀌면, 마지막으로 확인한 계획서와의 차이를 보인다', async () => {
     const { page, submit } = await open();
@@ -104,6 +104,34 @@ describe('읽는 사이에 바뀐 계획서', () => {
     const scope = page.getByRole('region', { name: '승인하는 범위' });
     await scope.waitFor();
     expect(await scope.innerText()).toMatch(/브라우저 프로필 logged-in/);
+  });
+
+  it.each([['있으면 그 주소', { notionUrl: 'https://notes.example/reports/1' }, /보고서를 적을 노션 페이지 https:\/\/notes\.example\/reports\/1/], ['없으면 적지 않는다는 말', {}, /보고서를 적을 노션 페이지 없음\. 노션에 적지 않습니다/]])(
+    '승인 화면에 보고서가 나갈 노션 페이지가 보인다: %s', async (_name, config, told) => {
+      const { page, submit } = await open({ config });
+      await submit(base);
+      await expect.poll(() => page.getByRole('region', { name: '승인하는 범위' }).innerText()).toMatch(told);
+    });
+
+  it.each([
+    ['비슷한 케이스로 바꿈', { ...honest, id: '9', expectations: [look] }, /\[9\] 결제[\s\S]*빠지는 케이스 \[1\]과 비슷합니다\. 번호가 바뀌고 확인이 줄거나 달라졌습니다[\s\S]*기대 결과가 2개에서 1개로 줄었습니다/],
+    ['아주 다른 케이스로 바꿈', simple('9', { title: '도움말', steps: ['도움말 열기'], expectations: [{ text: '글이 편함', verify: 'human' }] }), /계획서 전체에서 프로그램이 확인하는 기대 결과가 1개에서 0개로 줄었습니다/],
+  ])('케이스의 번호를 바꾸며 확인을 줄인 것을 강조한다: %s', async (_name, next, told) => {
+    const { page, submit, approve } = await open();
+    await submit({ title: '가', cases: [honest] });
+    await shows(page, '결제 금액이 맞음');
+    await submit({ title: '가', cases: [next] });
+    const swapped = page.getByRole('region', { name: '방금 화면에 있던 계획서와 달라진 것' });
+    await expect.poll(() => swapped.innerText()).toMatch(told);
+    expect(await swapped.locator('.weaker').count()).toBeGreaterThan(0);
+    await approve({ title: '가', cases: [honest] });
+    await submit({ title: '가', cases: [next] });
+    const again = page.getByRole('region', { name: '앞의 계획과 달라진 것' });
+    await expect.poll(() => again.innerText()).toMatch(told);
+    // 번호만 바꾼 것은 줄었다고 하지 않는다
+    await submit({ title: '가', cases: [{ ...honest, id: '9' }] });
+    await expect.poll(() => again.innerText()).toContain('빠지는 케이스 [1]과 비슷합니다. 번호만 바뀌었습니다');
+    expect(await again.locator('.weaker').count()).toBe(0);
   });
 
   it('승인받은 계획을 고쳐 내면 바뀐 줄의 앞뒤가 보이고, 끊긴 액션의 수도 승인 위에 보인다', async () => {
