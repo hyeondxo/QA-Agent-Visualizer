@@ -10,8 +10,8 @@ interface GuardOptions {
 }
 
 interface Tab {
-  /** 리다이렉트까지 볼 준비가 됐으면 true */
-  ready: boolean;
+  /** CDP 세션이 보고 보내 준 맨 위 화면의 이동. 최근 것만 둔다. 세션이 붙기 전에 나간 요청은 여기에 없고, 거기서 리다이렉트로 이어지는 것도 세션이 보지 못한다 */
+  readonly passed: Set<string>;
   attached: Promise<void>;
   session?: CDPSession;
   /** 새 탭의 첫 화면. blank는 빈 화면으로 세워 둔 것이고, loading은 진짜 화면을 받는 중이다. 이때 막히면 탭을 닫는다 */
@@ -27,7 +27,11 @@ const ASKED_EXPIRES_MS = 3_000;
 const PARK_EXPIRES_MS = 10_000;
 /** 지금 줄 서 있는 일이 끝난 뒤에 답한다. 화면이 시계를 바꿔 놓았을 수 있어 setTimeout은 쓰지 않는다 */
 const LATER = 'new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = () => r(); c.port2.postMessage(0); })';
-const BLANK = { status: 200, contentType: 'text/html', body: '' };
+/** 세워 두는 빈 화면. 뜬 화면이 이것인지 알아볼 표시를 넣는다 */
+const BLANK_MARK = 'meta[name="qav-blank"]';
+const BLANK = { status: 200, contentType: 'text/html', body: '<meta name="qav-blank">' };
+/** 탭마다 기억하는 이동의 수. 버린 것의 알림이 뒤늦게 닿으면 빈 화면을 거쳐 다시 읽을 뿐이다 */
+const MAX_PASSED = 20;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const withoutHash = (url: string): string => url.split('#')[0]!;
@@ -36,6 +40,7 @@ const withoutHash = (url: string): string => url.split('#')[0]!;
  * 창이 대상 주소 목록 밖으로 나가는 것과, 어디에서든 도구 자신의 포트로 가는 것을 막는다.
  * 첫 요청은 Playwright의 route가, 리다이렉트로 이어지는 요청은 탭마다 붙인 CDP 세션이 본다.
  * 새 탭은 CDP 세션이 붙기 전에 첫 요청이 나가므로, 빈 화면으로 세워 두었다가 붙은 뒤에 다시 읽게 한다.
+ * 세션이 붙은 뒤에 나간 요청은 세션이 보내 준 다음에야 route에 닿는다. 그래서 요청이 나간 때는 지금 세션이 붙었는지가 아니라 세션이 그것을 보았는지로 안다.
  */
 export class NavigationGuard {
   private readonly tabs = new WeakMap<Page, Tab>();
@@ -126,7 +131,8 @@ export class NavigationGuard {
     }
     if (blocked) return route.abort('aborted');
     const tab = this.watch(page);
-    if (tab.ready || request.method() !== 'GET') return route.continue();
+    // 붙기 전에 나간 것과 같은 주소의 이동을 세션이 뒤에 보았다면, 그 이동이 시작될 때 브라우저가 앞의 것을 거두었다
+    if (tab.passed.has(withoutHash(url)) || request.method() !== 'GET') return route.continue();
     await tab.attached;
     tab.first = 'blank';
     return route.fulfill(BLANK);
@@ -173,14 +179,19 @@ export class NavigationGuard {
   private async reload(page: Page, tab: Tab): Promise<void> {
     tab.first = 'loading';
     const moved = page.waitForEvent('framenavigated', { timeout: PARK_EXPIRES_MS, predicate: (f) => f === page.mainFrame() }).catch(() => {});
-    await page.evaluate(() => location.reload()).catch(() => {});
+    // 빈 화면을 받을 이동을 다른 이동이 거두었으면 지금 뜬 것은 진짜 화면이다. 다시 읽으면 보낸 폼이 또 나간다
+    const parked = await page.evaluate((mark) => !!document.querySelector(mark) && (location.reload(), true), BLANK_MARK).catch(() => true);
+    if (!parked) {
+      if (tab.first === 'loading') delete tab.first;
+      return;
+    }
     await Promise.race([moved, new Promise<void>((r) => page.once('close', () => r()))]);
   }
 
   private watch(page: Page): Tab {
     const known = this.tabs.get(page);
     if (known) return known;
-    const tab: Tab = { ready: false, attached: Promise.resolve() };
+    const tab: Tab = { passed: new Set(), attached: Promise.resolve() };
     this.tabs.set(page, tab);
     page.on('request', (r) => {
       if (!r.isNavigationRequest() || r.frame() !== page.mainFrame()) return;
@@ -201,8 +212,14 @@ export class NavigationGuard {
         delete tab.first;
       }
     });
-    tab.attached = this.attach(page, tab).then(() => void (tab.ready = true), () => {});
+    tab.attached = this.attach(page, tab).catch(() => {});
     return tab;
+  }
+
+  private pass(tab: Tab, url: string): void {
+    tab.passed.delete(url); // 다시 본 것은 맨 뒤로 보낸다
+    tab.passed.add(url);
+    if (tab.passed.size > MAX_PASSED) tab.passed.delete(tab.passed.values().next().value!);
   }
 
   /** 리다이렉트로 이어지는 요청까지 보는 CDP 세션을 붙인다 */
@@ -215,10 +232,14 @@ export class NavigationGuard {
       if (frameId === mainFrame && /^https?:/i.test(url)) this.asked.set(page, Date.now());
     });
     session.on('Page.windowOpen', () => void this.asked.set(page, Date.now()));
-    session.on('Fetch.requestPaused', ({ requestId, frameId, resourceType, request: { url } }) => {
+    session.on('Fetch.requestPaused', ({ requestId, frameId, resourceType, networkId, request: { url } }) => {
       const top = resourceType === 'Document' && frameId === mainFrame;
       const blocked = top ? !this.windowAllowed(url) : usesPort(url, this.o.denyPorts);
-      if (!blocked) return void session.send('Fetch.continueRequest', { requestId }).catch(() => {});
+      if (!blocked) {
+        // 다운로드도 맨 위 화면의 문서로 오지만 앞의 이동을 거두지 않는다. networkId가 없는 것으로 가린다. Playwright도 그런 요청은 route에 넘기지 않는다
+        if (top && networkId) this.pass(tab, withoutHash(url));
+        return void session.send('Fetch.continueRequest', { requestId }).catch(() => {});
+      }
       this.o.onBlocked(url);
       session.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }).catch(() => {});
       if (top && tab.first === 'loading') this.remove(page.close()); // 새 탭이 한 번도 화면을 띄우지 못했다
