@@ -1,0 +1,42 @@
+{
+  "name": "holdem",
+  "title": "홀덤 웹 게임",
+  "source": "examples/holdem/README.md",
+  "areas": [
+    {
+      "title": "판을 여는 곳",
+      "cases": [
+        { "id": "1", "title": "바로 시작으로 판을 염" }
+      ]
+    },
+    {
+      "title": "내 차례",
+      "cases": [
+        { "id": "2", "title": "내 차례에 콜" },
+        { "id": "3", "title": "내 차례에 폴드" },
+        { "id": "check", "title": "체크만 되는 차례에 체크" },
+        { "id": "all-in-call", "title": "올인이 되는 콜" }
+      ]
+    },
+    {
+      "title": "차례가 아닐 때",
+      "cases": [
+        { "id": "pre-select", "title": "차례가 오기 전에 미리 골라 두기" }
+      ]
+    },
+    {
+      "title": "시간이 지났을 때",
+      "cases": [
+        { "id": "timeout", "title": "시간이 다 되면 게임이 대신 행동함" },
+        { "id": "return", "title": "자리를 비운 것으로 된 뒤 돌아오기" }
+      ]
+    },
+    {
+      "title": "테이블 화면",
+      "cases": [
+        { "id": "4", "title": "테이블의 배치" },
+        { "id": "log-reset", "title": "다음 핸드가 시작되면 행동 기록이 비워짐" }
+      ]
+    }
+  ]
+}

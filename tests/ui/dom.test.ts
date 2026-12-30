@@ -25,7 +25,7 @@ describe('화면 코드', () => {
 
   it('HTML에는 글이 스크립트가 될 자리가 없다', () => {
     const pages = files.filter((f) => f.name.endsWith('.html'));
-    expect(pages.map((p) => p.name).sort()).toEqual(['panel.html', 'record.html']);
+    expect(pages.map((p) => p.name).sort()).toEqual(['coverage.html', 'panel.html', 'record.html']);
     for (const { name, text } of pages) {
       expect(text, name).not.toMatch(/\son[a-z]+=|style=|<style|javascript:|https?:\/\//);
       expect([...text.matchAll(/<script[^>]*>([^<]*)<\/script>/g)].map((m) => m[1])).toEqual(['']);

@@ -35,6 +35,8 @@ export function onProblem(show: (message: string) => void): void {
 export interface ButtonOptions {
   key?: string;
   class?: string;
+  /** 그림뿐인 버튼을 읽어 줄 글 */
+  name?: string;
   disabled?: boolean;
   pressed?: boolean;
   current?: boolean;
@@ -51,6 +53,7 @@ export function button(label: string | Child[], press: () => unknown, o: ButtonO
     type: 'button',
     'data-key': o.key ?? String(label),
     ...(o.class ? { class: o.class } : {}),
+    ...(o.name === undefined ? {} : { 'aria-label': o.name }),
     ...(o.pressed === undefined ? {} : { 'aria-pressed': String(o.pressed) }),
     ...(o.current ? { 'aria-current': 'true' } : {}),
   }, ...children);

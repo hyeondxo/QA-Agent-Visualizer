@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { MAX_COVERAGE_BYTES } from '../core/coverage.js';
 import { profileDir } from '../core/paths.js';
 import { KeyringSecretStore, secretNameProblem, secretProblem } from '../core/secrets.js';
 import type { SecretStore } from '../core/secrets.js';
@@ -48,18 +49,33 @@ async function waitFor(p: Parsed, path: string, body: object = {}): Promise<obje
   }
 }
 
-function readPlan(file: string): unknown {
+/** 계획서나 범위 목록을 읽는다. what은 문구에 쓸 이름이고, 파일의 경로와 내용은 문구에 넣지 않는다 */
+function readJson(file: string, what: string): unknown {
   let raw: string;
   try {
     raw = readFileSync(file, 'utf8');
   } catch {
-    throw new CliError('file', '계획서 파일을 읽을 수 없습니다');
+    throw new CliError('file', `${what} 파일을 읽을 수 없습니다`);
   }
   try {
     return JSON.parse(raw) as unknown;
   } catch {
-    throw new CliError('file', '계획서가 JSON이 아닙니다');
+    throw new CliError('file', `${what} 파일이 JSON이 아닙니다`);
   }
+}
+
+/** 데몬이 받지 않을 만큼 크면 보내기 전에 알린다. 파이프와 장치는 끝없이 읽을 수 있어 열지 않는다 */
+function readCoverage(file: string): unknown {
+  let size: number | undefined;
+  try {
+    const stat = statSync(file);
+    if (stat.isFile()) size = stat.size;
+  } catch {
+    // 오류의 원문에는 전체 경로가 있어 옮기지 않는다
+  }
+  if (size === undefined) throw new CliError('file', '범위 목록 파일을 읽을 수 없습니다');
+  if (size > MAX_COVERAGE_BYTES) throw new CliError('file', '범위 목록 파일이 256KB를 넘습니다');
+  return readJson(file, '범위 목록');
 }
 
 /** 명령에 적은 것을 데몬에 보낼 모양으로 바꾼다. 지침의 시험도 부른다 */
@@ -98,6 +114,7 @@ const COMMANDS: Record<string, Run> = {
   start: async (p, io) => {
     const uploadDir = p.get('upload-dir');
     const notionUrl = p.get('notion');
+    const coverage = p.get('coverage');
     const config = {
       name: p.get('name')!,
       hosts: p.get('hosts')!.split(',').map((h) => h.trim()),
@@ -105,11 +122,12 @@ const COMMANDS: Record<string, Run> = {
       accounts: p.all('account'),
       ...(notionUrl === undefined ? {} : { notionUrl }),
       ...(uploadDir === undefined ? {} : { uploadDir: resolve(uploadDir) }),
+      ...(coverage === undefined ? {} : { coverage: readCoverage(coverage) }),
     };
     return (await ensureDaemon(io.spawnDaemon ?? spawnDaemon)).call('POST', 'start', { config });
   },
   'plan submit': async (p) => {
-    const plan = readPlan(p.argument!);
+    const plan = readJson(p.argument!, '계획서');
     return (await connected()).call('POST', 'plan', { plan });
   },
   'plan wait': (p) => waitFor(p, 'plan/wait'),

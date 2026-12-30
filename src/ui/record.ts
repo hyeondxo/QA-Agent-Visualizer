@@ -5,17 +5,24 @@ import type { State } from './api.js';
 import { button, draft, el, focusOn, fold, lines, long, memo } from './dom.js';
 import type { Child, Section } from './dom.js';
 import { caseTags, clock, cutShort, engineText, FLAGS, FLAGS_HINT, JUDGE, noShotText, OMITTED, PARTLY, passNotes, PHASE, PRIOR_UNVERIFIED, readNote, retriedTag, sceneText, sinceScene, STEPS_BY, stepsBy, STOPPED, tally, undecided, UNDONE, undoneSteps, verdictTag, verifyText, when } from './labels.js';
-import { app, follow, message, showProblems, top } from './page.js';
+import { app, follow, goRecord as go, message, pages, showProblems, top } from './page.js';
 import { dot, flagRow, legend, line, priorFailure, priorUnverified, row, said, summaryTable, tag, tags } from './rows.js';
 import { flat } from './text.js';
 import { splitActions, timeline, turnCase } from './timeline.js';
 
-const past = new URLSearchParams(location.search).get('run');
+const query = new URLSearchParams(location.search);
+const past = query.get('run');
+/** 모아 보기에서 고르고 온 케이스 */
+const asked = query.get('case') ?? undefined;
 const sections = app();
 const bar = top();
 let view: State = null;
 let known: RunSummary[] = [];
 let chosen: string | undefined;
+/** 고르고 온 케이스를 아직 열지 않았음 */
+let arriving = asked !== undefined;
+/** 찾지 못했을 때 다른 케이스를 대신 열면 그 케이스의 결과로 읽힌다 */
+const LOST = 'lost';
 /** 사람이 크게 본 장면과, 읽지 못한 그림 */
 const seen = new Set<string>();
 const broken = new Set<string>();
@@ -155,6 +162,16 @@ function groups(v: UiState): Partial<Record<keyof typeof GROUPS, () => Child[]>>
   };
 }
 
+/** 고르고 온 케이스의 결과를 볼 수 있는 자리. 앞선 계획의 것이 결과면 그것을 연다 */
+function landing(v: UiState, id: string): string {
+  const own = (x: { caseId: string }): boolean => x.caseId === id;
+  const c = v.cases.find((x) => x.id === id);
+  if ((!c || c.result === 'waiting') && v.priorFailures.some(own)) return 'prior';
+  if (c) return `case:${id}`;
+  if (v.removedCases.some((x) => x.id === id)) return 'removed';
+  return v.priorUnverified.some(own) ? 'unverified' : LOST;
+}
+
 /** 붙박이 자리에 둘 것. 도구가 센 수와 마무리 버튼이 있다 */
 function pinned(v: UiState): Section {
   const left = undecided(v);
@@ -181,8 +198,6 @@ const header = (v: UiState): Section => ({
     legend()),
 });
 
-const go = (runId?: string): void => location.assign(`/record.html${runId === undefined ? '' : `?run=${encodeURIComponent(runId)}`}`);
-
 function runList(): Section {
   const here = past ?? view?.runId;
   return {
@@ -197,7 +212,7 @@ function runList(): Section {
 
 function render(): void {
   document.body.dataset.phase = view?.phase ?? 'none';
-  bar.show(view && !('broken' in view) ? [pinned(view)] : []);
+  bar.show([pages('record'), ...(view && !('broken' in view) ? [pinned(view)] : [])]);
   if (view && 'broken' in view) {
     const { broken } = view;
     return sections.show([runList(), { key: 'broken', data: broken, build: () => message(broken) }]);
@@ -207,7 +222,9 @@ function render(): void {
   const extra = groups(v);
   const names = Object.keys(extra) as (keyof typeof GROUPS)[];
   const keys = [...v.cases.map((c) => `case:${c.id}`), ...names];
-  if (chosen === undefined || !keys.includes(chosen)) chosen = keys[0];
+  if (arriving) chosen = landing(v, asked!);
+  arriving = false;
+  if (chosen !== LOST && (chosen === undefined || !keys.includes(chosen))) chosen = keys[0];
   const choose = (key: string) => () => {
     chosen = key;
     render();
@@ -225,7 +242,8 @@ function render(): void {
     },
     ...(c ? caseSections(c, v) : []),
     ...(group ? [{ key: `group-${group}`, data: v, build: () => el('section', {}, el('h2', {}, GROUPS[group]), ...extra[group]!()) }] : []),
-    ...(!c && !group ? [{ key: 'no-cases', data: 0, build: () => message('승인된 계획서가 아직 없습니다') }] : []),
+    ...(chosen === LOST ? [{ key: LOST, data: 0, build: () => el('section', { role: 'alert' }, el('p', { class: 'warn' }, '그 케이스를 찾지 못했습니다. 목록에서 골라 주세요.')) }] : []),
+    ...(!c && !group && chosen !== LOST ? [{ key: 'no-cases', data: 0, build: () => message('승인된 계획서가 아직 없습니다') }] : []),
   ]);
 }
 
@@ -237,7 +255,7 @@ function failed(e: unknown): void {
 async function list(): Promise<void> {
   known = await runs().catch(() => known);
   // 지금 주행은 언제나 살아 있는 화면으로 본다
-  if (past !== null && known.some((r) => r.current && r.runId === past)) go();
+  if (past !== null && known.some((r) => r.current && r.runId === past)) go(undefined, asked);
 }
 
 showProblems();
@@ -249,7 +267,7 @@ if (past === null) {
       // 그림의 이름은 주행마다 처음부터 다시 매겨진다
       seen.clear();
       broken.clear();
-      chosen = undefined;
+      if (view) chosen = undefined;
     }
     view = now;
     render();

@@ -1,6 +1,7 @@
 import type {
   ActionRequest, BlockReason, CaseResult, DialogNotice, Judge, Phase, Plan, PlanCase, ProgramCheck, RunConfig, RunEvent, SceneShot, Shot, StopReason, Unseen, Verdict,
 } from './types.js';
+import type { CoverageReview, WithoutList } from '../daemon/coverage.js';
 import { caseKey } from '../ui/same.js';
 
 /** 판정 한 번 */
@@ -258,6 +259,10 @@ export type UiState = RunView & {
   secrets?: { name: string; hosts: string[] }[];
   /** 보고서 파일의 전체 경로. 끝난 주행에만 있다 */
   reportPath?: string;
+  /** 승인을 기다리는 주행의 테스트 범위 목록. 주지 않았으면 없다 */
+  coverage?: CoverageReview;
+  /** 범위 목록을 주지 않은 주행이 승인을 기다릴 때, 지난 주행과 견준 것 */
+  withoutList?: WithoutList;
 };
 
 /** 상태를 만들지 못했을 때 대신 보내는 것. 이것만으로도 멈출 수 있어야 한다 */

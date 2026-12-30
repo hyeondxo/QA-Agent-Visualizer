@@ -27,6 +27,8 @@ qav --version
 
 ## 5분 안에 해 보기
 
+에이전트에게 시켜 모아 보기까지 보는 순서는 [처음 한 번 해 보기](docs/first-run.md)에 있습니다. 여기서는 명령을 손으로 쳐 봅니다.
+
 터미널 두 개를 씁니다.
 
 1. 첫째 터미널에서 연습용 사이트를 띄웁니다. 나온 `appUrl`을 적어 둡니다. 끝낼 때는 Ctrl+C를 누릅니다.
@@ -101,6 +103,18 @@ claude plugin install qav@qa-agent-visualizer
   - `human`: 사람이 전체 기록 화면에서 페이지의 크기만큼 찍은 그림을 보고 판정합니다.
 - 주행 도중에 계획서를 다시 내면 새로 승인받을 때까지 멈춥니다. 바뀐 케이스는 처음부터 다시 하고, 앞의 실패는 "앞선 계획에서의 실패"로 남습니다. 한 주행에 30번까지 낼 수 있습니다.
 
+## 테스트 범위 목록과 모아 보기
+
+계획서에는 이번 주행에서 돌 케이스만 있습니다. 시험할 케이스를 모두 적은 **범위 목록**을 `qav start --coverage '<파일>'`로 함께 주면, 여러 주행의 결과를 모은 화면에서 아직 돌리지 않은 케이스까지 보입니다.
+
+- 패널의 [모아 보기 열기]를 누르면 열립니다. 케이스마다 가장 최근에 돌린 결과(초록 `✓` 통과, 빨강 `✕` 실패, 회색 `○` 안 돌림 등), 마지막으로 돌린 때, 지난 결과가 있고, 그 케이스의 기록으로 바로 갑니다.
+- 범위 목록은 사람이 승인 화면에서 함께 확인합니다. 지난번에 승인한 목록에서 빠지거나 제목이 바뀐 케이스가 있거나, 다 견주지 못했거나, 같은 대상 주소에 아직 확인하지 않은 다른 이름의 목록이 있으면 따로 확인해야 승인할 수 있습니다.
+- 목록 없이 돌린 주행도 대상 주소가 같은 것끼리 모아 보입니다. 다만 한 번도 돌리지 않은 케이스는 보이지 않습니다.
+- 통과여도 확인 방법이 앞 주행과 달라졌거나 다시 확인해 통과했으면 점에 테두리가 있고 까닭이 적힙니다.
+- 계획서가 승인된 최근 200개 주행까지 봅니다. 읽지 못했거나 보지 않은 주행이 있으면 그 수가 보입니다.
+
+양식은 [테스트 범위 목록의 모양](plugin/skills/qav-browser-qa/references/coverage-format.md)에, 본보기는 [demo-coverage.json](plugin/skills/qav-browser-qa/examples/demo-coverage.json)에 있습니다.
+
 ## 명령
 
 옵션의 뜻과 답의 속성은 `qav <명령> --help`에 있습니다.
@@ -111,7 +125,7 @@ claude plugin install qav@qa-agent-visualizer
 
 | 명령 | 하는 일 |
 | --- | --- |
-| `qav start --name <이름> --hosts <a,b> --profile <이름>` | 주행을 엽니다. `--account`(여러 번), `--notion`, `--upload-dir`을 더할 수 있습니다. `--notion`의 주소는 보고서 정보에 실릴 뿐이고, 적는 것은 노션 연결이 있는 에이전트입니다 |
+| `qav start --name <이름> --hosts <a,b> --profile <이름>` | 주행을 엽니다. `--account`(여러 번), `--notion`, `--upload-dir`, `--coverage`(테스트 범위 목록)를 더할 수 있습니다. `--notion`의 주소는 보고서 정보에 실릴 뿐이고, 적는 것은 노션 연결이 있는 에이전트입니다 |
 | `qav plan submit <계획서.json>` | 계획서를 내고 승인을 청합니다 |
 | `qav plan wait` | 승인(`approved`)이나 되돌림(`returned`과 `memo`)을 기다립니다 |
 | `qav snapshot` | 지금 화면의 요소와 번호, 탭 목록을 읽습니다. 창 밖에 있는 것까지 페이지 전체를 읽습니다. 계획의 한 줄이 읽기만 하는 일이면 `--case <번호> --step <번호>`를 더해 그 줄을 읽기로 했다고 남깁니다 |
@@ -152,7 +166,7 @@ claude plugin install qav@qa-agent-visualizer
 | `usage` | 명령을 틀리게 적음 |
 | `unknown_command` | 없는 명령 |
 | `not_terminal` | 사람이 터미널에서만 쓸 수 있는 명령 |
-| `file` | 계획서 파일을 읽을 수 없음 |
+| `file` | 계획서나 범위 목록 파일을 읽을 수 없음 |
 | `no_daemon` | 도구가 돌고 있지 않음. qav start로 연다 |
 | `daemon_failed` | 도구를 띄우지 못함 |
 | `no_run` | 열린 주행이 없음 |
@@ -181,7 +195,7 @@ claude plugin install qav@qa-agent-visualizer
 
 ## 기록과 보고서
 
-데이터는 `~/.qav`(환경 변수 `QAV_HOME`으로 바꿀 수 있음)에 있습니다. 주행마다 `runs/<주행 번호>/`에 사건 기록 `events.jsonl`, 스크린샷, 보고서 `report.md`가 남습니다. 보고서는 마무리하거나 멈출 때 만들어지고, 지난 주행은 전체 기록 화면의 주행 목록에서 다시 볼 수 있습니다.
+데이터는 `~/.qav`(환경 변수 `QAV_HOME`으로 바꿀 수 있음)에 있습니다. 주행마다 `runs/<주행 번호>/`에 사건 기록 `events.jsonl`, 스크린샷, 보고서 `report.md`가 남습니다. 보고서는 마무리하거나 멈출 때 만들어지고, 지난 주행은 전체 기록 화면의 주행 목록에서 다시 볼 수 있습니다. 범위 목록의 내용은 사건 기록에 함께 남고, 파일의 경로는 남기지 않습니다.
 
 ## 보안에서 지키는 것
 
@@ -195,8 +209,10 @@ claude plugin install qav@qa-agent-visualizer
 
 ## 아직 없는 것
 
-- 실제 에이전트(Claude Code, Codex)가 지침을 따라 도는 것과 노션에 보고서를 적는 것의 확인. 지침과 포장은 있지만 아직 해 보지 않았습니다. 해 보는 순서는 [실제 에이전트로 확인하기](docs/verification/agent-pack.md)에 있습니다. 실제로 움직이는 웹 앱(홀덤 게임)으로 해 보는 순서와 예시 계획서는 [홀덤 게임으로 시연하기](docs/demos/holdem.md)에 있습니다
+- 실제 에이전트(Claude Code, Codex)가 지침을 따라 도는 것과 노션에 보고서를 적는 것의 확인. 지침과 포장은 있지만 아직 해 보지 않았습니다. 해 보는 순서는 [실제 에이전트로 확인하기](docs/verification/agent-pack.md)와 [모아 보기를 실제 에이전트로 확인하기](docs/verification/coverage.md)에 있습니다. 실제로 움직이는 웹 앱(홀덤 게임)으로 해 보는 순서와 예시 계획서는 [홀덤 게임으로 시연하기](docs/demos/holdem.md)에 있습니다
 - Windows와 Linux에서의 확인
+
+써 본 의견은 [사용 의견 양식](docs/feedback.md)에 적고, 요구에서 고친 것까지는 [요구에서 고친 것까지](docs/requirements-trail.md)에 모읍니다.
 
 ## 개발
 

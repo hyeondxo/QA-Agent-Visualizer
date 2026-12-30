@@ -1,3 +1,4 @@
+import type { CoverageBoard } from '../daemon/coverage.js';
 import type { BrokenState, RunSummary, UiState } from '../core/state.js';
 
 const RETRY_MS = 1_000;
@@ -34,6 +35,7 @@ export function stop(): Promise<unknown> {
 }
 
 export const runs = (): Promise<RunSummary[]> => call('runs') as Promise<RunSummary[]>;
+export const coverage = (): Promise<CoverageBoard> => call('coverage') as Promise<CoverageBoard>;
 export const pastRun = (runId: string): Promise<UiState> => call(`state?run=${encodeURIComponent(runId)}`) as Promise<UiState>;
 
 /** 상태를 받기 시작한다. 끊기면 다시 붙을 때까지 되풀이한다. quiet는 이어져 있지만 신호가 없는 것이다 */

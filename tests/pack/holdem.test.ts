@@ -2,6 +2,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vitest';
 import { parseArgs } from '../../src/cli/args.js';
+import { parseCoverage } from '../../src/core/coverage.js';
 import { parsePlan } from '../../src/core/plan.js';
 import { AUTO, CALL, CHECK, firstScreen, FOLD } from '../e2e/holdem.js';
 import { blocks, commandLines, inline, rows, words } from './guide.js';
@@ -19,6 +20,18 @@ it('예시 계획서는 제출할 수 있는 모양이고, 설명의 표와 케�
     const kinds = (['program', 'agent', 'human'] as const).filter((v) => of(v) > 0);
     return [c.id, c.expectations.length === 1 ? NAMES[kinds[0]!] : kinds.map((v) => `${NAMES[v]} ${COUNTS[of(v)]}`).join(', ')];
   }));
+});
+
+it('예시 범위 목록은 계획서의 케이스를 같은 id와 제목으로 담고, 더한 케이스는 설명의 표에 있는 것과 같다', () => {
+  const list = parseCoverage(JSON.parse(read('examples/holdem/coverage.json')));
+  const cases = list.areas.flatMap((a) => a.cases);
+  for (const c of plan.cases) expect(cases).toContainEqual({ id: c.id, title: c.title });
+  const extra = cases.filter((c) => !plan.cases.some((p) => p.id === c.id));
+  expect(extra.length).toBeGreaterThan(2);
+  expect(rows(read(README), '계획서에 없는 케이스').map((r) => [r[0], r[1]])).toEqual(extra.map((c) => [c.id, c.title]));
+  // 사람이 볼 수가 문서에도 같게 적혀 있다
+  expect(read(DEMO)).toContain(`${cases.length}개 가운데 ${plan.cases.length}개`);
+  expect(read(DEMO)).toContain(`안 돌림 ${extra.length}`);
 });
 
 it.each([[README, 0, 1], [DEMO, 2, 0]])('%s에 적힌 명령, 버튼, 가리키는 파일이 실제로 있다', (file, lineCount, spanCount) => {
@@ -40,7 +53,7 @@ it.each([[README, 0, 1], [DEMO, 2, 0]])('%s에 적힌 명령, 버튼, 가리키�
 });
 
 it('문서와 계획서에 진짜 방의 주소가 없다', () => {
-  for (const file of [README, DEMO, 'examples/holdem/plan.json']) expect(read(file), file).not.toMatch(/\/t\/[A-Za-z0-9]/);
+  for (const file of [README, DEMO, 'examples/holdem/plan.json', 'examples/holdem/coverage.json']) expect(read(file), file).not.toMatch(/\/t\/[A-Za-z0-9]/);
 });
 
 it('설명에 적힌 버튼의 이름을 시험이 내 차례와 아닌 것으로 바르게 가른다', () => {

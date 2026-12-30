@@ -34,7 +34,9 @@ it('plugin 폴더에는 지침과 선언뿐이다', () => {
     '.claude-plugin/plugin.json',
     'plugin.json',
     'skills/qav-browser-qa/SKILL.md',
+    'skills/qav-browser-qa/examples/demo-coverage.json',
     'skills/qav-browser-qa/examples/demo-plan.json',
+    'skills/qav-browser-qa/references/coverage-format.md',
     'skills/qav-browser-qa/references/notion-report.md',
     'skills/qav-browser-qa/references/plan-format.md',
   ]);

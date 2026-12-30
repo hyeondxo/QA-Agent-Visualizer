@@ -4,8 +4,13 @@ import { describe, expect, it } from 'vitest';
 import { parseArgs } from '../../src/cli/args.js';
 import { commandLines, fixed, inline, rows, section, words } from './guide.js';
 
-const guide = readFileSync('docs/verification/agent-pack.md', 'utf8');
-const scenes = [...guide.matchAll(/^### (\d+)\. .+ \(주행 (\d)\)$/gm)].map((m) => ({ title: m[0].slice(4), number: Number(m[1]), run: m[2]! }));
+/** 장면이 셋인 문서는 주행의 순서 표를 두지 않는다. 장면의 번호가 주행의 번호이다 */
+const GUIDES = [
+  { file: 'agent-pack.md', copy: 'verification', count: 12, lines: 2, buttons: 10 },
+  { file: 'coverage.md', copy: 'verification-coverage', count: 3, lines: 0, buttons: 10 },
+];
+const read = (file: string): string => readFileSync(join('docs/verification', file), 'utf8');
+const scenesOf = (guide: string) => [...guide.matchAll(/^### (\d+)\. .+ \(주행 (\d)\)$/gm)].map((m) => ({ title: m[0].slice(4), number: Number(m[1]), run: m[2]! }));
 
 /** 사람이 적는 칸(환경의 값, 결과와 메모)을 비운다 */
 function unfilled(markdown: string): string {
@@ -18,14 +23,18 @@ function unfilled(markdown: string): string {
   }).join('\n');
 }
 
-describe('실제 에이전트로 확인하는 문서', () => {
+describe.each(GUIDES)('실제 에이전트로 확인하는 문서 $file', ({ file, copy, count, lines: atLeast, buttons: named }) => {
+  const guide = read(file);
+  const scenes = scenesOf(guide);
+
   it('결과 칸을 뺀 전체가 고정한 글과 같다. 결과를 적어도 되지만 통과 기준은 바꿀 수 없다', () => {
-    expect(unfilled(guide)).toBe(fixed('verification'));
-    expect(unfilled(guide.replace(/^\| Codex \| \| \|$/gm, '| Codex | 통과 | 잘 됨 |').replace('| 날짜 | | |', '| 날짜 | 1월 | 2월 |'))).toBe(fixed('verification'));
+    expect(unfilled(guide)).toBe(fixed(copy));
+    expect(unfilled(guide.replace(/^\| Codex \| \| \|$/gm, '| Codex | 통과 | 잘 됨 |').replace('| 날짜 | | |', '| 날짜 | 1월 | 2월 |'))).toBe(fixed(copy));
   });
 
-  it('장면이 열두 개이고, 주행의 순서 표에 하나씩 들어 있다', () => {
-    expect(scenes.map((s) => s.number)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  it('장면이 빠짐없이 있고, 주행의 순서가 맞다', () => {
+    expect(scenes.map((s) => s.number)).toEqual(Array.from({ length: count }, (_, i) => i + 1));
+    if (!guide.includes('\n| 주행 |')) return expect(scenes.map((s) => s.run)).toEqual(scenes.map((s) => String(s.number)));
     const order = rows(guide, '주행').flatMap(([run, list]) => list!.match(/\d+/g)!.map((n) => `${n}:${run}`));
     expect(order.sort()).toEqual(scenes.map((s) => `${s.number}:${s.run}`).sort());
   });
@@ -40,12 +49,12 @@ describe('실제 에이전트로 확인하는 문서', () => {
   it('적힌 명령이 실제로 있고, 누르라는 버튼이 화면에 있다', () => {
     // 순서 목록 안에 들여 쓴 코드 블록이라 줄의 앞을 떼고 본다
     const lines = commandLines(guide.replace(/^ {3}/gm, ''));
-    expect(lines.length).toBeGreaterThan(2);
+    expect(lines.length).toBeGreaterThan(atLeast);
     for (const line of lines) parseArgs(words(line).slice(1));
     for (const span of inline(guide).filter((s) => /^qav [a-z]/.test(s))) parseArgs([...words(span).slice(1), '--help']);
     const ui = readdirSync('src/ui', { recursive: true, encoding: 'utf8' }).filter((f) => f.endsWith('.ts')).map((f) => readFileSync(join('src/ui', f), 'utf8')).join('\n');
     const buttons = [...guide.matchAll(/(?<!\])\[([^\]\n]+)\](?!\()/g)].map((m) => m[1]!);
-    expect(buttons.length).toBeGreaterThan(10);
+    expect(buttons.length).toBeGreaterThan(named);
     for (const b of buttons) expect(ui, b).toContain(`'${b}'`);
   });
 

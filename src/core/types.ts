@@ -22,6 +22,15 @@ export interface Plan {
   cases: PlanCase[];
 }
 
+/** 시험해야 할 케이스 전체를 적은 목록. name과 케이스의 id로 여러 주행의 같은 케이스를 알아본다 */
+export interface CoverageList {
+  name: string;
+  title: string;
+  /** 목록이 온 곳 */
+  source?: string;
+  areas: { title: string; cases: { id: string; title: string }[] }[];
+}
+
 export interface RunConfig {
   name: string;
   hosts: string[];
@@ -30,6 +39,7 @@ export interface RunConfig {
   notionUrl?: string;
   /** 올릴 수 있는 파일이 든 폴더(실제 경로). 없으면 파일을 올릴 수 없다 */
   uploadDir?: string;
+  coverage?: CoverageList;
 }
 
 export type Verdict = 'pass' | 'fail';
