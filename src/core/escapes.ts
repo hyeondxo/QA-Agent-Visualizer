@@ -22,21 +22,26 @@ export class EscapedText {
     }
   }
 
-  /** p에서 시작하는 글자 하나의 모든 해석을, 그 글자와 끝나는 자리로 알린다 */
-  read(p: number, emit: (char: string, end: number) => void): void {
+  /**
+   * p에서 시작하는 글자 하나의 모든 해석을, 그 글자와 끝나는 자리로 알린다.
+   * follows면 바로 앞자리를 먼저 읽었고 그때 알린 것을 되풀이하지 않아도 된다는 뜻이다. 이어진 역슬래시에서만 쓴다.
+   */
+  read(p: number, emit: (char: string, end: number) => void, follows = false): void {
     let char = this.text[p];
     if (char === undefined) return;
     if (char >= '\ud800' && char <= '\udbff') char = String.fromCodePoint(this.text.codePointAt(p)!);
     emit(char, p + char.length);
     if (char === '+' || char === '\u00a0') emit(' ', p + 1);
-    else if (char === '\\') this.readBackslash(p, emit);
+    else if (char === '\\') this.readBackslash(p, emit, follows && this.text[p - 1] === '\\');
     else if (char === '%') this.readPercent(p + 1, emit);
     else if (char === '&') this.readEntity(p + 1, emit);
   }
 
-  private readBackslash(p: number, emit: (char: string, end: number) => void): void {
+  private readBackslash(p: number, emit: (char: string, end: number) => void, follows: boolean): void {
     const end = this.runEnd[p]!;
-    for (let q = p + 2; q <= Math.min(end, p + MAX_BACKSLASHES); q++) emit('\\', q);
+    const last = Math.min(end, p + MAX_BACKSLASHES);
+    // 앞자리는 p + MAX_BACKSLASHES - 1까지 이미 알렸다
+    for (let q = follows ? p + MAX_BACKSLASHES : p + 2; q <= last; q++) emit('\\', q);
     const next = this.text[end];
     if (next === undefined) return;
     if (next === '"' || next === '/') emit(next, end + 1);
@@ -82,6 +87,11 @@ export class EscapedText {
   /** q는 & 바로 뒤의 자리다 */
   private readEntity(q: number, emit: (char: string, end: number) => void): void {
     for (let depth = 0; depth <= MAX_NESTING; depth++, q += 4) {
+      // 되풀이되는 &amp;는 정규식 없이 읽는다
+      if (this.text.startsWith('amp;', q)) {
+        emit('&', q + 4);
+        continue;
+      }
       ENTITY.lastIndex = q;
       const m = ENTITY.exec(this.text);
       if (m) {
@@ -90,13 +100,19 @@ export class EscapedText {
         if (char) emit(char, ENTITY.lastIndex);
         if (char === '\u00a0') emit(' ', ENTITY.lastIndex);
       }
-      if (!this.text.startsWith('amp;', q)) return;
+      return;
     }
   }
 
   private hex(p: number, width: number): number {
-    const digits = this.text.slice(p, p + width);
-    return digits.length === width && /^[0-9a-fA-F]+$/.test(digits) ? parseInt(digits, 16) : -1;
+    let value = 0;
+    for (let i = p; i < p + width; i++) {
+      const c = this.text.charCodeAt(i); // 글의 끝을 넘으면 NaN이라 아래의 어느 것에도 들지 않는다
+      if (c >= 48 && c <= 57) value = value * 16 + c - 48;
+      else if ((c >= 65 && c <= 70) || (c >= 97 && c <= 102)) value = value * 16 + (c | 32) - 87;
+      else return -1;
+    }
+    return value;
   }
 }
 

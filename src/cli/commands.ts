@@ -1,4 +1,6 @@
 import type { AgentErrorCode } from '../daemon/errors.js';
+import { REPLIES } from './replies.js';
+import type { ReplyFields } from './replies.js';
 
 export interface Option {
   /** 도움말에 보일 값의 이름 */
@@ -30,7 +32,7 @@ export const AGENT_COMMANDS: readonly Command[] = [
       hosts: { value: 'a,b', summary: '창이 갈 수 있는 호스트 이름(쉼표로 나눔. 예: app.example.com,*.example.org)', required: true },
       profile: { value: '이름', summary: '로그인을 이어 쓸 브라우저 프로필', required: true },
       account: { value: '이름', summary: '쓰는 계정의 이름', repeat: true },
-      notion: { value: '주소', summary: '보고서를 적을 노션 페이지' },
+      notion: { value: '주소', summary: '보고서를 적을 노션 페이지(https). 주행을 연 뒤에는 바꿀 수 없다' },
       'upload-dir': { value: '폴더', summary: '올릴 수 있는 파일이 든 폴더. 없으면 파일을 올릴 수 없다' },
     },
   },
@@ -117,7 +119,7 @@ export const ERROR_CODES: Readonly<Record<CliErrorCode, string>> = {
   bad_request: '요청의 내용이 틀림',
   busy: '앞의 명령이 끝나지 않았거나 사람 차례임',
   stale: '화면이 바뀌어 요소 번호가 낡음. snapshot을 다시 한다',
-  host: '대상 주소 목록 밖으로 가려다 막힘',
+  host: '대상 주소 목록 밖으로 가거나 목록 밖의 탭이나 틀을 쓰려다 막힘',
   secret_site: '비밀값을 넣어도 되는 사이트가 아님',
   wrong_element: '그 요소에는 할 수 없는 액션이라 하지 않음. 케이스의 실패로 남지 않는다',
   bad_value: '그 칸에 넣을 수 없는 값이라 하지 않음. 케이스의 실패로 남지 않는다',
@@ -145,10 +147,17 @@ export function usage(c: Command): string {
   return ['qav', c.name, ...(c.argument ? [`<${c.argument}>`] : []), ...options].join(' ');
 }
 
+const replyLines = (fields: ReplyFields, indent: string): string[] =>
+  Object.entries(fields).flatMap(([name, f]) => [
+    `${indent}${name}: ${f.summary}`,
+    ...Object.entries(f.values ?? {}).map(([value, meaning]) => `${indent}  "${value}": ${meaning}`),
+    ...replyLines(f.fields ?? {}, `${indent}  `),
+  ]);
+
 export function helpText(only?: Command): string {
   const describe = (c: Command): string =>
     [`  ${usage(c)}`, `      ${c.summary}`, ...(only ? Object.entries(c.options ?? {}).map(([name, o]) => `      --${name}: ${o.summary}`) : [])].join('\n');
-  if (only) return describe(only);
+  if (only) return [describe(only), ...(Object.hasOwn(REPLIES, only.name) ? ['      답의 속성', ...replyLines(REPLIES[only.name as keyof typeof REPLIES], '        ')] : [])].join('\n');
   return [
     'QA 에이전트의 브라우저 주행을 사람이 함께 보고 멈출 수 있게 하는 도구',
     '',
@@ -158,7 +167,7 @@ export function helpText(only?: Command): string {
     '사람이 터미널에서 쓰는 명령',
     ...HUMAN_COMMANDS.map(describe),
     '',
-    '  qav <명령> --help 로 옵션의 뜻을, qav --version 으로 판을 본다.',
+    '  qav <명령> --help 로 옵션의 뜻과 답의 속성을, qav --version 으로 판을 본다.',
     '',
     '실패하면 종료 코드 2와 {"code","message"}를 표준 오류로 낸다. code의 뜻',
     ...Object.entries(ERROR_CODES).map(([code, meaning]) => `  ${code}: ${meaning}`),

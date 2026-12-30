@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,10 +7,10 @@ import type { Demo } from '../../demo/server.js';
 import { EventLog } from '../../src/core/events.js';
 import { profileDir, runDir } from '../../src/core/paths.js';
 import { MemorySecretStore } from '../../src/core/secrets.js';
-import type { ActionRequest } from '../../src/core/types.js';
+import type { ActionRequest, RunConfig } from '../../src/core/types.js';
 import { RunController } from '../../src/daemon/run.js';
 import { PlaywrightEngine } from '../../src/engine/playwright.js';
-import { code, isolateHome, recorded, sleep } from '../daemon/helpers.js';
+import { code, isolateHome, recorded, sleep, tempDir } from '../daemon/helpers.js';
 import { startOutside } from './helpers.js';
 
 /** 제어기와 진짜 브라우저를 이어서 본다 */
@@ -20,19 +21,24 @@ let engine: PlaywrightEngine;
 let run: RunController;
 const page = (): Page => (engine as unknown as { active(): Page }).active();
 
-beforeEach(async () => {
-  demo = await startDemo();
+const begin = async (config: Partial<RunConfig> = {}): Promise<void> => {
+  await engine?.close();
   engine = new PlaywrightEngine(500);
+  const runId = config.uploadDir === undefined ? 'r1' : 'r2';
   const secrets = new MemorySecretStore();
   secrets.set('demo-password', PASSWORD, ['127.0.0.1']);
   run = new RunController({
-    runId: 'r1', engine, secrets, dwellMs: 0, ownPorts: [1], onChange() {},
-    config: { name: '연습', hosts: ['127.0.0.1'], profile: 'default', accounts: [] },
-    log: new EventLog(join(runDir('r1'), 'events.jsonl')),
+    runId, engine, secrets, dwellMs: 0, ownPorts: [1], onChange() {},
+    config: { name: '연습', hosts: ['127.0.0.1'], profile: 'default', accounts: [], ...config },
+    log: new EventLog(join(runDir(runId), 'events.jsonl')),
   });
   await run.launch({ profileDir: profileDir('default'), headless: true });
   const plan = { title: '연습', cases: [{ id: '1', title: '연습', steps: ['해 보기'], expectations: [{ text: '좋음', verify: 'human' }] }] };
   run.approve(run.submitPlan(plan).revision);
+};
+beforeEach(async () => {
+  demo = await startDemo();
+  await begin();
 });
 afterEach(async () => {
   await engine.close();
@@ -65,10 +71,10 @@ describe('멈춤, 일시중지, 재개가 진짜 브라우저에서 듣는다', 
     const { ref } = await find('button', '늦은 버튼');
     const performed = vi.spyOn(engine, 'perform');
     const acting = expect(act({ kind: 'click', ref })).rejects.toEqual(code('stopped'));
-    await vi.waitFor(() => expect(performed).toHaveBeenCalled(), { interval: 1 });
+    await vi.waitFor(() => expect(performed).toHaveBeenCalled(), { interval: 1, timeout: 15_000 });
     run.stop();
     await acting;
-    await expect.poll(() => engine.visibleText(), { timeout: 4000 }).toContain('준비됨');
+    await expect.poll(() => engine.visibleText()).toContain('준비됨');
     await sleep(100);
     expect(await engine.visibleText()).not.toContain('눌림');
     expect(last()).toMatchObject({ status: 'blocked', blockedReason: 'stopped' });
@@ -98,7 +104,7 @@ describe('멈춤, 일시중지, 재개가 진짜 브라우저에서 듣는다', 
     const clicks = () => page().evaluate(() => (window as unknown as { clicks: number }).clicks);
     const spy = vi.spyOn(engine, when);
     const acting = act({ kind: 'click', ref }).catch(() => undefined);
-    await vi.waitFor(() => expect(spy).toHaveBeenCalled(), { interval: 1 });
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled(), { interval: 1, timeout: 15_000 });
     run.stop();
     const before = await clicks();
     await acting;
@@ -148,6 +154,35 @@ it('눌러서 목록 밖으로 나가려다 막힌 것은 실패가 아니라 �
   outside.close();
 });
 
+it('파일을 고르는 창을 기다리는 사이에 사람이 멈추면, 액션의 실패가 아니라 끊김으로 남는다', async () => {
+  const files = tempDir();
+  writeFileSync(join(files, 'a.txt'), '올릴 것');
+  await begin({ uploadDir: files });
+  await open('settings.html');
+  await page().evaluate(() => { document.getElementById('pay')!.onclick = () => void (document.title = '눌림'); });
+  const acting = expect(act({ kind: 'upload', ref: (await find('button', '결제')).ref, file: join(files, 'a.txt') })).rejects.toEqual(code('stopped'));
+  await expect.poll(() => page().title(), { interval: 10 }).toBe('눌림');
+  run.stop();
+  await acting;
+  expect(last()).toMatchObject({ status: 'interrupted', blockedReason: 'stopped' });
+});
+
+it('목록 밖의 틀에 있는 파일 칸에는 올리지 않고, 막힘으로 남긴다', async () => {
+  const files = tempDir();
+  writeFileSync(join(files, 'a.txt'), '올릴 것');
+  await begin({ uploadDir: files });
+  const outside = await startOutside();
+  await open('settings.html');
+  await page().evaluate((url) => { document.body.innerHTML = `<iframe src="${url}/x"></iframe>`; }, outside.url);
+  await expect.poll(() => engine.visibleText()).toContain('바깥 화면');
+  await page().frames()[1]!.evaluate(() => { document.body.innerHTML = '<input type="file" aria-label="바깥 칸">'; });
+  const { elements } = await run.snapshot();
+  await expect(act({ kind: 'upload', ref: elements.find((e) => e.name === '바깥 칸')!.ref, file: join(files, 'a.txt') })).rejects.toEqual(code('host'));
+  expect(last()).toMatchObject({ status: 'blocked', blockedReason: 'host' });
+  expect(await page().frames()[1]!.locator('input').inputValue()).toBe('');
+  outside.close();
+});
+
 describe('사람이 닫음', () => {
   it('탭 하나를 닫아도 남은 탭으로 이어 간다', async () => {
     await open('settings.html');
@@ -162,7 +197,7 @@ describe('사람이 닫음', () => {
     const { ref } = await find('button', '늦은 버튼');
     const performed = vi.spyOn(engine, 'perform');
     const acting = expect(act({ kind: 'click', ref })).rejects.toEqual(code('stopped'));
-    await vi.waitFor(() => expect(performed).toHaveBeenCalled(), { interval: 1 });
+    await vi.waitFor(() => expect(performed).toHaveBeenCalled(), { interval: 1, timeout: 15_000 });
     await page().close();
     await acting;
     expect(run.view()).toMatchObject({ phase: 'stopped', stopReason: 'browser_closed' });

@@ -34,7 +34,7 @@ export function shell() {
   /** 명령을 시작하고, ready가 참이 되면 강제로 끝낸다 */
   const killed = async (args: string[], ready: () => boolean | Promise<boolean>): Promise<void> => {
     const { child, result } = run(args);
-    await expect.poll(ready, { timeout: 5000 }).toBe(true);
+    await expect.poll(ready).toBe(true);
     child.kill('SIGKILL');
     await result;
   };

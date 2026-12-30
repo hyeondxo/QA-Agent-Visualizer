@@ -65,8 +65,11 @@ export class Client {
   }
 }
 
-/** 데몬을 떨어진 프로세스로 띄운다. 이 명령이 끝나도 돈다. 돌려주는 것은 그 데몬이 끝나면 풀린다 */
-export function spawnDaemon(): Promise<void> {
+/**
+ * 데몬을 떨어진 프로세스로 띄운다. 이 명령이 끝나도 돈다. 돌려주는 것은 그 데몬이 끝나면 풀린다.
+ * found는 도는 데몬을 찾으면 그 번호와 함께 온다. 다른 데몬이면 띄운 것을 거둔다. 두면 늦게 뜨다가, 그 데몬을 끈 뒤에 저절로 다시 돈다.
+ */
+export function spawnDaemon(found: AbortSignal): Promise<void> {
   mkdirSync(homeDir(), { recursive: true, mode: 0o700 });
   const file = join(homeDir(), 'daemon.log');
   // 한꺼번에 띄운 다른 데몬의 기록을 지우지 않도록 이어 쓴다
@@ -75,6 +78,7 @@ export function spawnDaemon(): Promise<void> {
   const child = spawn(process.execPath, [script], { detached: true, stdio: ['ignore', log, log], cwd: homeDir(), env: daemonEnv() });
   child.unref();
   closeSync(log);
+  found.addEventListener('abort', () => void (found.reason !== child.pid && child.kill()), { once: true });
   return new Promise((resolve) => {
     child.once('exit', () => resolve());
     child.once('error', () => resolve());
@@ -84,15 +88,19 @@ export function spawnDaemon(): Promise<void> {
 /** 다른 명령이 막 띄운 데몬이 뜨는 중인지. 오래된 잠금은 답하지 않는 데몬의 것이라 기다려도 소용없다 */
 const starting = (): boolean => Date.now() - (statSync(lockFile(), { throwIfNoEntry: false })?.mtimeMs ?? 0) < START_MS;
 
-export async function ensureDaemon(start: () => Promise<void> | void): Promise<Client> {
+export async function ensureDaemon(start: (found: AbortSignal) => Promise<void> | void): Promise<Client> {
   const running = await Client.find();
   if (running) return running;
+  const found = new AbortController();
   let exited = false;
-  void start()?.then(() => (exited = true));
+  void start(found.signal)?.then(() => (exited = true));
   for (const until = Date.now() + START_MS; Date.now() < until; await sleep(100)) {
     const over = exited && !starting(); // 찾기 전에 봐야, 그 사이에 뜬 데몬을 놓치지 않는다
     const client = await Client.find();
-    if (client) return client;
+    if (client) {
+      found.abort(client.info.pid);
+      return client;
+    }
     if (over) break;
   }
   throw new CliError('daemon_failed', `도구를 띄우지 못했습니다. ${join(homeDir(), 'daemon.log')}의 마지막 줄에서 까닭을 보고 다시 불러 주세요. 그래도 안 되면 사람이 터미널에서 qav stop-daemon을 한 뒤에 다시 해야 합니다`);

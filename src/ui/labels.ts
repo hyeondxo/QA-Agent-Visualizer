@@ -88,7 +88,7 @@ const skipped = { secret_visible: '화면에 비밀값이 글자로 보여 스�
 export const noShotText = (s: Shot): string => (s.screenshotSkipped ? skipped[s.screenshotSkipped] : '스크린샷이 없습니다');
 
 /** 사이트의 실패와, 도구나 조작 때문에 생긴 일을 글로 구분한다 */
-export function actionTags(a: ActionView, view: Pick<RunView, 'dialogs'>): Tag[] {
+export function actionTags(a: ActionView, view: Pick<RunView, 'dialogs' | 'blockedNavigations'>): Tag[] {
   const tags: Tag[] = [];
   const add = (text: string, tone: Tone): void => void tags.push({ text, tone });
   if (a.status === 'next') add('진행 중', 'run');
@@ -101,7 +101,8 @@ export function actionTags(a: ActionView, view: Pick<RunView, 'dialogs'>): Tag[]
   }
   if (a.status === 'blocked') {
     add('막힘', 'unchecked');
-    if (a.inputSent && a.blockedReason === 'host') add(a.request.kind === 'goto' ? '열던 화면의 이동이 막힘' : `${a.request.kind === 'click' ? '눌렀지만' : '입력했지만'} 이동은 막힘`, 'unchecked');
+    if (a.request.kind === 'upload' && a.blockedReason === 'host') add(view.blockedNavigations.some((b) => b.actionId === a.actionId) ? '올리던 도중에 이동이 막힘' : '올리기가 막힘', 'unchecked');
+    else if (a.inputSent && a.blockedReason === 'host') add(a.request.kind === 'goto' ? '열던 화면의 이동이 막힘' : `${a.request.kind === 'click' ? '눌렀지만' : '입력했지만'} 이동은 막힘`, 'unchecked');
     if (a.blockedReason) add(REASON[a.blockedReason], 'unchecked');
   }
   if (a.request.step === null) add('계획 밖', 'human');

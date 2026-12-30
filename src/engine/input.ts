@@ -1,4 +1,4 @@
-import type { ElementHandle, Frame, Page } from 'playwright';
+import type { ElementHandle, FileChooser, Frame, Page } from 'playwright';
 import type { ActionRequest } from '../core/types.js';
 import { bounded, engineError, EngineError, PausedError, StoppedError } from './errors.js';
 import type { PerformOptions, PerformResult, UploadFile } from './engine.js';
@@ -25,6 +25,26 @@ export function frameAddress(frame: Frame): string {
   return (at ?? frame).url();
 }
 
+/**
+ * 틀의 화면을 허용된 사이트가 그렸는지. 주소가 없는 틀(about:blank, blob:null, data: 등)은 그 주소만으로는 알 수 없어 품은 화면들을 본다.
+ * 품은 화면이 모두 허용돼도, 목록 밖의 사이트가 제 틀을 빈 화면으로 옮긴 것일 수 있다. 그런 틀은 품은 화면이 들여다보지 못한다.
+ */
+export async function frameAllowed(frame: Frame, allowed: (url: string) => boolean): Promise<boolean> {
+  const web = (f: Frame): string | undefined => /^(?:blob:)?(https?:.*)$/is.exec(f.url())?.[1];
+  const own = web(frame);
+  if (own !== undefined) return allowed(own);
+  const parent = frame.parentFrame();
+  if (!parent) return false;
+  for (let at: Frame | null = parent; at; at = at.parentFrame()) {
+    const url = web(at);
+    if (url === undefined ? !at.parentFrame() : !allowed(url)) return false;
+  }
+  if (!(await frameAllowed(parent, allowed))) return false;
+  // srcdoc은 품은 화면만 쓸 수 있다
+  if (/^about:srcdoc(?:#|$)/.test(frame.url())) return true;
+  return (await frame.frameElement()).evaluate((el) => (el as HTMLIFrameElement).contentDocument !== null);
+}
+
 /** 준비한 뒤 관문을 지나 그 자리에서 입력한다. 일시중지면 재개를 기다렸다가 준비부터 다시 한다 */
 export async function whenAllowed<P, T>(o: PerformOptions, address: () => string, prepare: () => Promise<P>, input: (prepared: P) => Promise<T>): Promise<T> {
   for (;;) {
@@ -47,6 +67,8 @@ export class Input {
     private readonly frame: Frame,
     private readonly el: Handle,
     private readonly o: PerformOptions,
+    /** 파일을 넘겨도 되는 틀인지 */
+    private readonly takesFiles: (frame: Frame) => Promise<boolean>,
   ) {}
 
   /** 할 수 없는 요소면 준비를 기다리지 않고 바로 알린다. 기다린 뒤에 보면 조작 실수가 사이트의 실패로 남는다 */
@@ -165,18 +187,45 @@ export class Input {
     const direct = input.asElement() as Handle | null;
     if (direct && (await direct.evaluate((el) => el instanceof HTMLInputElement && el.type === 'file'))) {
       return this.pass(
-        () => this.ready(() => direct.waitForElementState('enabled', this.limits()), 'not_ready'),
+        async () => {
+          await this.assertTakesFiles(this.frame);
+          await this.ready(() => direct.waitForElementState('enabled', this.limits()), 'not_ready');
+        },
         () => direct.setInputFiles(payload, { timeout: READY_MS }),
       );
     }
-    // 파일 칸을 숨기고 버튼으로 여는 화면. 고르는 창은 뜨지 않고 여기로 온다
-    const chooser = await this.pass(() => this.clickPoint(), async (at) => {
-      const choosing = this.page.waitForEvent('filechooser', { timeout: NOW_MS, signal: this.o.signal }).catch(() => undefined);
-      await this.page.mouse.click(at.x, at.y);
-      return choosing;
-    });
+    const chooser = await this.openChooser();
     if (!chooser) throw new EngineError('wrong_element');
-    await this.pass(async () => {}, () => chooser.setFiles(payload, { timeout: READY_MS }));
+    // 누른 버튼이 다른 틀의 파일 칸을 열었을 수 있다. 그 칸이 든 틀에 넘어간다
+    const owner = await chooser.element().ownerFrame();
+    await this.pass(() => this.assertTakesFiles(owner), () => chooser.setFiles(payload, { timeout: READY_MS }));
+  }
+
+  /**
+   * 파일 칸을 숨기고 버튼으로 여는 화면. 고르는 창은 뜨지 않고 여기로 온다.
+   * 가로채기를 켜자마자 누르면 브라우저가 창의 신호를 잃을 때가 있어, 준비하기 전에 먼저 켠다.
+   */
+  private async openChooser(): Promise<FileChooser | undefined> {
+    let arrived = (_: FileChooser): void => {};
+    const listener = (chooser: FileChooser): void => arrived(chooser);
+    const release = (): void => void this.page.off('filechooser', listener);
+    // 일시중지한 동안에는 사람이 직접 파일을 고를 수 있게 놓아준다
+    const o = { ...this.o, resumed: () => (release(), this.o.resumed()) };
+    try {
+      return await whenAllowed(o, () => frameAddress(this.frame), () => {
+        this.page.on('filechooser', listener);
+        return this.clickPoint();
+      }, async (at) => {
+        const choosing = new Promise<FileChooser>((r) => (arrived = r));
+        await this.page.mouse.click(at.x, at.y);
+        return bounded(choosing, { ms: NOW_MS, signal: this.o.signal }).catch((e) => {
+          if (e instanceof StoppedError) throw e;
+          return undefined;
+        });
+      });
+    } finally {
+      release();
+    }
   }
 
   /** 누를 자리. 보이고, 켜져 있고, 움직임이 멎고, 다른 것에 가려지지 않을 때까지 기다린다 */
@@ -207,6 +256,10 @@ export class Input {
       throw engineError(e, kind);
     }
     this.assertGoing();
+  }
+
+  private async assertTakesFiles(frame: Frame | null): Promise<void> {
+    if (!frame || !(await this.takesFiles(frame))) throw new EngineError('outside');
   }
 
   private limits(): { timeout: number; signal: AbortSignal } {

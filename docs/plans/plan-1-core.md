@@ -2,7 +2,7 @@
 
 에이전트가 `qav` 명령으로만 브라우저를 몰고, 사람이 옆 패널에서 승인하고 따라가며 멈출 수 있는 로컬 프로그램을 만드는 계획입니다. 실제로 만든 것에 맞춰 줄여 적었습니다. 왜 이렇게 나눴는지는 [설계](../design.md)에 있습니다.
 
-**쓰는 것**: Node 20 이상, TypeScript, Playwright(Chromium), vitest, `@napi-rs/keyring`. 웹 서버는 Node에 든 `http`, 실시간 갱신은 Server-Sent Events, 화면은 프레임워크 없이 만든 ES 모듈입니다.
+**쓰는 것**: Node 22 이상, TypeScript, Playwright(Chromium), vitest, `@napi-rs/keyring`. 웹 서버는 Node에 든 `http`, 실시간 갱신은 Server-Sent Events, 화면은 프레임워크 없이 만든 ES 모듈입니다.
 
 ## 모든 단계에서 지킨 것
 

@@ -3,7 +3,8 @@ import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { describe, expect, it } from 'vitest';
 import { homeDir, runDir } from '../../src/core/paths.js';
-import { isolateHome } from '../daemon/helpers.js';
+import { EngineError } from '../../src/engine/engine.js';
+import { isolateHome, tempDir } from '../daemon/helpers.js';
 import { config, send } from '../daemon/server-helpers.js';
 import { base, body, open, overflow, press, shows, simple } from './helpers.js';
 
@@ -59,6 +60,26 @@ describe('케이스의 기록', () => {
     const text = await body(page);
     for (const s of ['계획 밖', '눌렀지만 이동은 막힘', '막힌 주소 http://outside.test/path']) expect(text).toContain(s);
     expect(await page.locator('a').count()).toBe(0);
+  });
+
+  it('목록 밖의 틀이라 올리지 않은 것은 이동이 아니라 올리기가 막힌 것으로 보인다', async () => {
+    const files = tempDir();
+    writeFileSync(join(files, 'a.txt'), '올릴 것');
+    const { approve, act, record, engine } = await open({ config: { uploadDir: files } });
+    await approve(base);
+    const upload = { kind: 'upload', file: join(files, 'a.txt') } as const;
+    engine().performError = new EngineError('outside');
+    await act({ ...upload, say: '거절된 올리기' });
+    engine().performError = undefined;
+    engine().onInput = () => engine().block('http://outside.test/path');
+    await act({ ...upload, say: '이동한 올리기' });
+    const page = await record();
+    await shows(page, '이동한 올리기');
+    const rows = await page.locator('.row.action').allInnerTexts();
+    const row = (say: string): string => rows.find((r) => r.includes(say))!;
+    expect(row('거절된 올리기')).toMatch(/올리기가 막힘/);
+    expect(row('거절된 올리기')).not.toMatch(/이동/);
+    expect(row('이동한 올리기')).toMatch(/올리던 도중에 이동이 막힘/);
   });
 
   it('앞선 계획의 액션은 접힌 묶음으로 남고, 빠진 케이스의 액션도 볼 수 있다', async () => {

@@ -1,0 +1,42 @@
+{
+  "title": "Maple Notes 연습 주행",
+  "cases": [
+    {
+      "id": "1",
+      "title": "로그인",
+      "source": "연습용 사이트의 login.html",
+      "steps": ["로그인 화면(login.html)으로 이동", "이메일 입력", "비밀번호 입력(비밀값 demo-password)", "로그인 누름"],
+      "expectations": [
+        { "text": "설정 화면으로 이동한다", "verify": "program", "how": { "kind": "url", "pattern": "*/settings.html" } }
+      ]
+    },
+    {
+      "id": "2",
+      "title": "좌석 2개 결제 금액",
+      "source": "연습용 사이트의 settings.html",
+      "steps": ["설정 화면의 좌석 수에 2 입력", "결제 누름"],
+      "expectations": [
+        { "text": "결제 금액이 좌석 2개 값인 24,000원이다", "verify": "program", "how": { "kind": "text", "value": "결제 금액: 24,000원" } }
+      ]
+    },
+    {
+      "id": "3",
+      "title": "설정 화면의 모양",
+      "source": "연습용 사이트의 settings.html",
+      "steps": ["설정 화면을 위에서 아래로 봄"],
+      "expectations": [
+        { "text": "글자가 겹치거나 잘리지 않는다", "verify": "human" }
+      ]
+    },
+    {
+      "id": "4",
+      "title": "공지 읽기",
+      "source": "연습용 사이트의 notice.html",
+      "steps": ["공지 화면(notice.html)으로 이동", "공지를 읽음(아무것도 누르지 않음)"],
+      "expectations": [
+        { "text": "점검하는 때를 알 수 있다", "verify": "agent", "basis": "점검 안내의 글에 날과 시각이 함께 있는지" },
+        { "text": "공지가 그대로 남아 있다", "verify": "program", "how": { "kind": "text", "value": "남은 공지: 2개" } }
+      ]
+    }
+  ]
+}

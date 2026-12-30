@@ -49,7 +49,7 @@ describe('결과 요약', () => {
     await same();
     const { runId } = (await ui('state')).body;
     expect(cells(readFileSync(join(runDir(runId), 'report.md'), 'utf8'))).toMatchObject(await table(page));
-  }, 20_000);
+  });
 
   it('남은 판단을 알리는 글은 기대 결과를 센 것이라고 적는다', async () => {
     const { page, approve, act, failing, agent, record } = await open();

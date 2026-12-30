@@ -1,0 +1,12 @@
+{
+  "name": "qa-agent-visualizer",
+  "interface": { "displayName": "QA Agent Visualizer" },
+  "plugins": [
+    {
+      "name": "qav",
+      "source": { "source": "local", "path": "./plugin" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Developer Tools"
+    }
+  ]
+}

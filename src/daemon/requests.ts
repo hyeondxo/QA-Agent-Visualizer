@@ -4,6 +4,7 @@ import { homeDir } from '../core/paths.js';
 import { parsePlan, PlanError } from '../core/plan.js';
 import type { Redactor } from '../core/redact.js';
 import type { ActionKind, ActionRequest, Plan, RunConfig, Verdict } from '../core/types.js';
+import { visible } from '../ui/text.js';
 import { bad } from './errors.js';
 import type { UploadFile } from '../engine/engine.js';
 import { readUpload, uploadablePath, uploadDirProblem } from './uploads.js';
@@ -65,11 +66,19 @@ export function parsedConfig(json: RunConfig): RunConfig {
   }
 }
 
+/** 사람이 승인 화면에서 본 글자 그대로 열리는 https 주소인지 */
+function webPage(url: string): boolean {
+  if (!/^https:\/\/[^\s\\]+$/.test(url) || visible(url) !== url || !URL.canParse(url)) return false;
+  const { hostname, username, password } = new URL(url);
+  return hostname.includes('.') && username === '' && password === '';
+}
+
 /** 새 주행을 열 때만 본다. 끝난 주행은 폴더가 없어진 뒤에도 다시 볼 수 있어야 한다 */
 export function assertSafeConfig(config: RunConfig, redactor: Redactor): void {
   assertNoSecret(config, '주행 설정', redactor);
   const problem = config.uploadDir === undefined ? undefined : uploadDirProblem(config.uploadDir, homeDir());
   if (problem) throw bad(`uploadDir: ${problem}`);
+  if (config.notionUrl !== undefined && !webPage(config.notionUrl)) throw bad('notionUrl: https://로 시작하는 노션 페이지의 주소를 그대로 적어 주세요');
 }
 
 export function validPlan(json: unknown, redactor: Redactor): Plan {
