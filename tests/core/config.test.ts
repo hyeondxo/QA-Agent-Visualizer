@@ -15,6 +15,7 @@ it.each([
   ['hosts', { hosts: 'a.example' }],
   ['name', { name: ' ' }],
   ['profile', { profile: '../x' }],
+  ['profile', { profile: 'a'.repeat(81) }],
   ['accounts[0]', { accounts: [1] }],
   ['uploadDir', { uploadDir: 'files' }],
   ['', { approved: true }],

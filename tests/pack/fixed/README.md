@@ -8,6 +8,9 @@
 | --- | --- |
 | `skill.txt` | `plugin/skills/qav-browser-qa/SKILL.md` |
 | `plan-format.txt` | `plugin/skills/qav-browser-qa/references/plan-format.md` |
+| `coverage-format.txt` | `plugin/skills/qav-browser-qa/references/coverage-format.md` |
 | `notion-report.txt` | `plugin/skills/qav-browser-qa/references/notion-report.md` |
 | `demo-plan.txt` | `plugin/skills/qav-browser-qa/examples/demo-plan.json` |
+| `demo-coverage.txt` | `plugin/skills/qav-browser-qa/examples/demo-coverage.json` |
 | `verification.txt` | `docs/verification/agent-pack.md`. 사람이 적는 결과 칸은 비운 채로 견줍니다 |
+| `verification-coverage.txt` | `docs/verification/coverage.md`. 결과 칸은 위와 같습니다 |

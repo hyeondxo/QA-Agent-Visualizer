@@ -1,4 +1,5 @@
 // 화면과 보고서가 함께 쓰는 낱말. 색만으로 구분하지 않도록 모든 상태에 글이 있다.
+import type { BoardResult } from '../daemon/coverage.js';
 import type { ActionView, Attempt, CaseView, EngineFailure, ExpectationView, Failure, RunView, StepMark, Unverified } from '../core/state.js';
 import type { BlockReason, CaseResult, Judge, Phase, ProgramCheck, SceneShot, Shot, StopReason, Unseen } from '../core/types.js';
 
@@ -15,6 +16,12 @@ export const RESULT: Record<CaseResult, Tag & { mark: string }> = {
   fail: { text: '실패', tone: 'fail', mark: '✕' },
   unchecked: { text: '미확인', tone: 'unchecked', mark: '–' },
   needs_human: { text: '판단 대기', tone: 'human', mark: '?' },
+};
+
+/** 모아 보기의 결과. 안 돌림은 범위 목록에 있지만 돌린 기록이 없는 것이다 */
+export const BOARD: Record<BoardResult, Tag & { mark: string }> = {
+  pass: RESULT.pass, fail: RESULT.fail, unchecked: RESULT.unchecked, needs_human: RESULT.needs_human,
+  none: { text: '안 돌림', tone: 'wait', mark: '○' },
 };
 
 export const PHASE: Record<Phase, Tag> = {

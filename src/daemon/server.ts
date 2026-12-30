@@ -15,6 +15,8 @@ import type { HumanAnswer, RunController, StepOf } from './run.js';
 /** 오래 기다리는 호출은 이만큼마다 "아직"이라고 답하고, 부른 쪽이 다시 부른다 */
 const HOLD_MS = 25_000;
 const MAX_BODY = 64 * 1024;
+/** 테스트 범위 목록(256KB까지)이 함께 온다 */
+const MAX_START_BODY = 300 * 1024;
 const MAX_PLAN_BODY = 1024 * 1024 + 1024;
 /** 넘친 본문도 여기까지는 받아서 버린다. 받지 않고 끊으면 부른 쪽이 까닭을 읽지 못한다 */
 const MAX_DISCARD = 16 * 1024 * 1024;
@@ -123,6 +125,7 @@ export async function startServer(o: ServerOptions): Promise<Server> {
     'POST panel': { shape: {}, run: async () => (await host!.openPanel(), { opened: true }) },
     'POST start': {
       shape: { config: 'object' },
+      maxBody: MAX_START_BODY,
       run: async (b) => {
         const { runId } = (await host!.start(b.config as unknown as RunConfig)).glance;
         return { runId, runDir: runDir(runId) };
@@ -177,7 +180,9 @@ export async function startServer(o: ServerOptions): Promise<Server> {
   const ui: Record<string, Route> = {
     'GET state': { run: () => host!.uiState() },
     'GET runs': { run: () => host!.runs() },
-    'POST record': { shape: {}, run: async () => (await host!.openRecord(), { ok: true }) },
+    'GET coverage': { run: () => host!.board() },
+    'POST record': { shape: {}, run: async () => (await host!.openRecord('record'), { ok: true }) },
+    'POST coverage': { shape: {}, run: async () => (await host!.openRecord('coverage'), { ok: true }) },
     'POST approve': button({ revision: 'number' }, (r, b) => r.approve(b.revision as number)),
     'POST return': button({ memo: 'string' }, (r, b) => r.returnPlan(b.memo as string)),
     'POST pause': button({}, (r) => r.pause()),

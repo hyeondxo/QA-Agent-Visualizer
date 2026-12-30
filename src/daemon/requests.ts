@@ -5,7 +5,7 @@ import { parsePlan, PlanError } from '../core/plan.js';
 import type { Redactor } from '../core/redact.js';
 import type { ActionKind, ActionRequest, Plan, RunConfig, Verdict } from '../core/types.js';
 import { visible } from '../ui/text.js';
-import { bad } from './errors.js';
+import { bad, SecretGiven } from './errors.js';
 import type { UploadFile } from '../engine/engine.js';
 import { readUpload, uploadablePath, uploadDirProblem } from './uploads.js';
 
@@ -95,7 +95,7 @@ export function validPlan(json: unknown, redactor: Redactor): Plan {
 
 /** 승인할 때 본 것과 실제로 쓰는 것이 같도록, 가려질 값이 든 것은 받지 않는다 */
 function assertNoSecret(v: unknown, what: string, redactor: Redactor): void {
-  if (!isDeepStrictEqual(redactor.deep(v), v)) throw bad(`${what}에 비밀값이 들어 있습니다. 비밀값은 이름으로만 적어 주세요`);
+  if (!isDeepStrictEqual(redactor.deep(v), v)) throw new SecretGiven('bad_request', `${what}에 비밀값이 들어 있습니다. 비밀값은 이름으로만 적어 주세요`);
 }
 
 /** 요청을 검사하고 아는 값만 골라 돌려준다. stepCount는 그 케이스의 계획 줄 수다 */

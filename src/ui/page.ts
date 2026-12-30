@@ -1,6 +1,7 @@
 import { connect } from './api.js';
 import type { State } from './api.js';
-import { el, forget, onProblem, Sections } from './dom.js';
+import { button, el, forget, onProblem, Sections } from './dom.js';
+import type { Section } from './dom.js';
 
 const byId = (id: string): HTMLElement => document.getElementById(id)!;
 
@@ -18,6 +19,20 @@ export const top = (): Sections => new Sections(byId('top'));
 /** 버튼을 눌러 난 오류를 보인다 */
 export function showProblems(): void {
   onProblem((message) => banner('problem', message));
+}
+
+/** 전체 기록 창의 두 자리 */
+export const pages = (here: 'record' | 'coverage'): Section => ({
+  key: 'pages', data: here,
+  build: () => el('nav', { class: 'pages', 'aria-label': '화면' },
+    button('전체 기록', () => location.assign('/record.html'), { key: 'page-record', current: here === 'record' }),
+    button('모아 보기', () => location.assign('/coverage.html'), { key: 'page-coverage', current: here === 'coverage' })),
+});
+
+/** 그 주행의 전체 기록으로 간다. 도구가 들고 있는 주행이면 살아 있는 화면을 연다 */
+export function goRecord(runId?: string, caseId?: string): void {
+  const query = new URLSearchParams({ ...(runId === undefined ? {} : { run: runId }), ...(caseId === undefined ? {} : { case: caseId }) }).toString();
+  location.assign(`/record.html${query && `?${query}`}`);
 }
 
 export function message(text: string): HTMLElement {

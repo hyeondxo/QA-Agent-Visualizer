@@ -1,4 +1,5 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
@@ -331,6 +332,41 @@ describe('상태와 보고서', () => {
     expect((await qav(START)).body).toMatchObject({ code: 'unfinished_run', message: expect.stringContaining('끝나지 않은 주행') });
     await s.ui('stop', {});
     expect((await qav(START)).code).toBe(0);
+  });
+
+  it('start --coverage는 파일의 내용만 보내고 경로는 남기지 않는다. 읽지 못하거나 JSON이 아니거나 너무 크면 데몬에 가지 않는다', async () => {
+    await daemon();
+    const list = { name: 'maple', title: '목록', areas: [{ title: '영역', cases: [{ id: '1', title: '하나' }] }] };
+    for (const [file, message] of [['/없는/파일.json', '읽을 수 없습니다'], [planFile('{'), 'JSON이 아닙니다'], [planFile(' '.repeat(256 * 1024 + 1)), '256KB']]) {
+      const r = await qav([...START, '--coverage', file!]);
+      expect(r).toMatchObject({ code: 2, body: { code: 'file', message: expect.stringContaining(message!) } });
+      expect(r.body.message).toContain('범위 목록');
+      expect(r.body.message).not.toContain(file!);
+    }
+    const bad = await qav([...START, '--coverage', planFile()]);
+    expect(bad.body).toMatchObject({ code: 'bad_request', message: expect.stringContaining('coverage') });
+    const file = planFile(JSON.stringify(list));
+    expect((await qav([...START, '--coverage', file])).code).toBe(0);
+    expect(events()[0]).toMatchObject({ type: 'run_started', config: { coverage: list } });
+    expect(JSON.stringify(events())).not.toContain('plan.json');
+  });
+
+  it('start --coverage는 볼 수 없는 폴더의 파일과 보통 파일이 아닌 것을 열지 않고, 경로 없이 알린다', async () => {
+    await daemon();
+    const closed = join(homeDir(), '닫힌 폴더');
+    mkdirSync(closed);
+    writeFileSync(join(closed, 'list.json'), '{}');
+    const pipe = join(homeDir(), 'pipe.json');
+    execFileSync('mkfifo', [pipe]);
+    chmodSync(closed, 0);
+    try {
+      for (const file of [join(closed, 'list.json'), pipe, '/dev/zero', homeDir()]) {
+        const r = await qav([...START, '--coverage', file]);
+        expect(r).toMatchObject({ code: 2, body: { code: 'file', message: '범위 목록 파일을 읽을 수 없습니다' } });
+      }
+    } finally {
+      chmodSync(closed, 0o700);
+    }
   });
 
   it('데몬이 없으면 start가 띄우고, 뜨지 않으면 daemon_failed다', async () => {

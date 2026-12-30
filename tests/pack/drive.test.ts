@@ -8,10 +8,11 @@ import { parsePlan } from '../../src/core/plan.js';
 import { isolateHome } from '../daemon/helpers.js';
 import { PASSWORD, world } from '../e2e/world.js';
 import { press, shows } from '../ui/helpers.js';
-import { commandLines, SKILL_DIR, skill, words } from './guide.js';
+import { commandLines, inline, SKILL_DIR, skill, words } from './guide.js';
 
 isolateHome();
 const PLAN = `${SKILL_DIR}/examples/demo-plan.json`;
+const COVERAGE = `${SKILL_DIR}/examples/demo-coverage.json`;
 const NOTICE = readFileSync('demo/site/notice.html', 'utf8');
 
 it('본보기 계획서에 확인하는 방법 셋이 모두 있고, 가리키는 화면과 글이 연습용 사이트에 있다', () => {
@@ -47,7 +48,8 @@ it('지침에 적힌 명령을 적힌 순서대로 쓰면 본보기 계획서가
   };
 
   // 1. 연다. 계획서가 승인되기 전에는 아무것도 되지 않는다
-  const w = await world(fromGuide('start', { '주행 이름': '연습', '호스트,호스트': '127.0.0.1', '프로필 이름': 'demo', '계정 이름': 'demo@example.test' }));
+  const more = inline(skill).find((s) => s.startsWith('--coverage '))!;
+  const w = await world([...fromGuide('start', { '주행 이름': '연습', '호스트,호스트': '127.0.0.1', '프로필 이름': 'demo', '계정 이름': 'demo@example.test' }), ...words(more, { '범위 목록 파일': COVERAGE })]);
   const run = async (...args: Parameters<typeof fromGuide>) => {
     const command = fromGuide(...args);
     const reply = await w.ok(...command);
@@ -58,6 +60,7 @@ it('지침에 적힌 명령을 적힌 순서대로 쓰면 본보기 계획서가
   await run('plan submit', { '계획서 파일': PLAN });
   expect((await w.qav('snapshot')).body).toMatchObject({ code: 'not_approved' });
   const waiting = run('plan wait');
+  for (const text of ['maple-notes', '9개 가운데 6개']) await shows(w.page, text);
   await press(w.page, '승인');
   expect(await waiting).toEqual({ status: 'approved' });
 
@@ -152,6 +155,12 @@ it('지침에 적힌 명령을 적힌 순서대로 쓰면 본보기 계획서가
   // 본보기의 줄은 빠짐없이 무엇으로든 남는다
   expect(written).not.toContain('한 기록이 없는 계획 줄');
   expect(w.outputs.join('')).not.toContain(PASSWORD);
+
+  // 돌지 않은 케이스까지 모아 보기에 보인다
+  await press(w.page, '모아 보기 열기');
+  await shows(record, 'Maple Notes 연습용 사이트');
+  const tally = async () => (await record.locator('.counts').first().innerText()).replace(/\s+/g, ' ').trim();
+  await expect.poll(tally).toBe('통과 2 실패 1 미확인 1 판단 대기 2 안 돌림 3 합 9');
 
   // 처음 쓴 순서가 지침에 적힌 순서와 같다. act와 check는 되풀이하고, human과 flag와 줄을 적은 snapshot은 필요할 때 부른다
   const first = [...new Set(used)].filter((l) => !/^qav (act|check|human|flag|snapshot --case) /.test(l));

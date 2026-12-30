@@ -15,4 +15,7 @@ export class AgentError extends Error {
   }
 }
 
+/** 등록된 비밀값이 들어 있어 거절한 것. 맞혀 보는 횟수를 세는 데 쓴다 */
+export class SecretGiven extends AgentError {}
+
 export const bad = (message: string): AgentError => new AgentError('bad_request', message);

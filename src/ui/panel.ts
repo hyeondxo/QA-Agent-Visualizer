@@ -1,11 +1,12 @@
+import type { CoverageReview, WithoutList } from '../daemon/coverage.js';
 import type { ActionView, CaseChange, CaseView, PendingPlan, UiState } from '../core/state.js';
 import type { Phase, PlanCase } from '../core/types.js';
 import { post, stop } from './api.js';
 import type { State } from './api.js';
 import { changed, compare, fewerPrograms, renumbered } from './diff.js';
 import { button, draft, el, fold, lines, long, memo } from './dom.js';
-import type { Section } from './dom.js';
-import { counts, failureText, FLAGS, FLAGS_HINT, OMITTED, PHASE, PRIOR_UNVERIFIED, STOPPED, tally, undecided, verifyText } from './labels.js';
+import type { Child, Section } from './dom.js';
+import { counts, failureText, FLAGS, FLAGS_HINT, OMITTED, PHASE, PRIOR_UNVERIFIED, STOPPED, tally, undecided, verifyText, when } from './labels.js';
 import { app, follow, message, showProblems, top } from './page.js';
 import { copyButton, dot, flagRow, inputText, legend, line, priorFailure, priorUnverified, row, said, summaryTable, tag, tags } from './rows.js';
 import { flat } from './text.js';
@@ -19,8 +20,12 @@ let view: State = null;
 let seen: PendingPlan | undefined;
 /** 화면에 띄운 계획서의 번호 */
 let shown = 0;
+/** 사람이 달라진 범위 목록을 확인했다고 누름. 범위 목록은 주행을 연 뒤에 바뀌지 않는다 */
+let listSeen = false;
 
-const openRecord = (): HTMLElement => button('전체 기록 열기', () => post('record'), { key: 'record' });
+const openRecord = (): HTMLElement => el('p', { class: 'buttons' },
+  button('전체 기록 열기', () => post('record'), { key: 'record' }),
+  button('모아 보기 열기', () => post('coverage'), { key: 'coverage' }));
 
 const heading = (name: string, phase: Phase): Section => ({
   key: 'heading', data: [name, phase],
@@ -73,6 +78,55 @@ const planCase = (c: PlanCase, i: number): HTMLElement => el('li', { class: 'pla
 /** 목록이 막는 것이 창의 이동뿐임을 승인하는 사람에게 알린다 */
 const FRAMES = '이 목록은 창이 갈 곳만 정합니다. 화면에 끼워진 틀은 목록 밖의 주소여도 읽고 누를 수 있으며, 글 확인이 틀 안의 글로 통과할 수 있습니다. 비밀값은 등록된 사이트의 틀에만 넣고, 목록 밖의 틀에는 파일을 올리지 않습니다. 어느 틀에서 눌렀는지는 기록에 남지 않습니다.';
 
+type Named = { id: string; title: string; before?: string };
+
+function coverageBox(c: CoverageReview | undefined, without: WithoutList | undefined): HTMLElement {
+  const cases = (key: string, name: string, list: Named[]): HTMLElement | false => list.length > 0 && el('div', {},
+    el('p', { class: 'name' }, `${name} ${list.length}개`),
+    el('ul', {}, ...list.map((x, i) => el('li', {}, `[${x.id}] `, long(`${key}-${i}`, x.title), x.before !== undefined && line('목록의 앞선 제목', long(`${key}-old-${i}`, x.before))))));
+  const compared = (change: CoverageReview['change']): Child[] => {
+    if (change === undefined) return [el('p', {}, '지난번에 승인한 목록과 견주는 중입니다')];
+    if (change === 'failed') return [el('p', { class: 'warn' }, '지난 기록을 읽지 못해 지난번에 승인한 목록과 견주지 못했습니다')];
+    const { since, added, removed, renamed, others, unread, older, newer } = change;
+    const fresh = others.filter((o) => o.fresh);
+    const told = fresh.length > 0 ? fresh : others;
+    const missed = newer > 0 || (since === undefined && older > 0);
+    return [
+      c && (since === undefined ? el('p', {}, missed ? '이 이름으로 승인한 목록을 찾지 못했습니다' : '이 이름으로 승인한 목록이 앞의 주행에 없습니다')
+        : line('견준 목록', `${when(since)}에 연 주행에서 승인한 것`)),
+      missed && el('p', { class: 'warn' }, since === undefined
+        ? `읽지 못한 주행 ${unread}개와 더 오래되어 보지 않은 주행 ${older}개는 견주지 못했습니다. 거기에 승인한 목록이 있었을 수 있습니다`
+        : `견준 주행보다 새로운, 읽지 못한 주행 ${newer}개가 있습니다. 더 최근에 승인한 목록이 있었을 수 있습니다`),
+      others.length > 0 && el('div', {},
+        el('p', fresh.length > 0 ? { class: 'warn' } : {}, `같은 대상 주소에${fresh.length > 0 ? ', 지난번에 확인하지 않은 다른 이름의' : ' 다른 이름으로 승인한'} 목록 ${told.length}개가 있습니다. 이번 결과는 그 범위에 들어가지 않고, 그 범위의 실패와 안 돌린 케이스는 그대로 남습니다`),
+        el('ul', {}, ...told.map((o, i) => el('li', {}, `${o.name} (케이스 ${o.total}개) `, long(`list-other-${i}`, o.title))))),
+      cases('list-removed', '뺀 케이스', removed), cases('list-renamed', '제목이 바뀐 케이스', renamed), cases('list-added', '더한 케이스', added),
+      c && since !== undefined && !missed && added.length + removed.length + renamed.length === 0 && el('p', {}, '케이스는 지난번에 승인한 목록과 같습니다'),
+      !missed && unread + older > 0 && el('p', { class: 'hint' }, `읽지 못한 주행 ${unread}개와 더 오래되어 보지 않은 주행 ${older}개는 견주지 못했습니다.`),
+    ];
+  };
+  return el('div', { class: 'coverage' }, el('p', { class: 'name' }, '테스트 범위 목록'),
+    ...(!c ? [el('p', {}, '없음. 한 번도 돌리지 않은 케이스는 모아 보기에 보이지 않습니다'), ...(without ? compared(without.change) : [])] : [
+      line('이름', c.name),
+      line('제목', long('list-title', c.title)),
+      c.source !== undefined && line('목록이 온 곳', long('list-source', c.source)),
+      line('크기', `영역 ${c.areas.length}개, 케이스 ${c.total}개`),
+      line('이 계획서가 도는 케이스', `${c.total}개 가운데 ${c.planned}개`),
+      fold('list-all', '전체 목록 보기', () => c.areas.flatMap((a, i) => [el('p', { class: 'name' }, long(`list-area-${i}`, a.title)), el('ul', { class: 'plain' }, ...a.cases.map((x, n) => el('li', {}, `[${x.id}] `, long(`list-${i}-${n}`, x.title))))])),
+      cases('list-unlisted', '계획서에는 있는데 목록에 없는 케이스', c.unlisted),
+      cases('list-retitled', '목록과 제목이 다른 케이스', c.retitled),
+      ...compared(c.change),
+    ]));
+}
+
+/** 사람이 확인했다고 눌러야 하는 것. 이 주행에서 이미 한 번 승인했으면 본 것이다 */
+function listChecks(view: UiState): 'reading' | 'confirm' | undefined {
+  const c = view.coverage ?? view.withoutList;
+  if (!c || listSeen || view.approvedRevision > 0) return undefined;
+  if (c.change === undefined) return 'reading';
+  return c.change === 'failed' || c.change.confirm ? 'confirm' : undefined;
+}
+
 function scope(view: UiState): HTMLElement {
   const { hosts, uploadDir, accounts, profile, notionUrl } = view.config;
   const list = (items: string[]): HTMLElement => el('ul', { class: 'plain' }, ...items.map((t, i) => el('li', {}, long(`${t.slice(0, 20)}-${i}`, t))));
@@ -80,6 +134,7 @@ function scope(view: UiState): HTMLElement {
     el('h2', {}, '승인하는 범위'),
     el('p', { class: 'name' }, '갈 수 있는 대상 주소'), list(hosts),
     el('p', { class: 'hint' }, FRAMES),
+    coverageBox(view.coverage, view.withoutList),
     line('올릴 파일의 폴더', uploadDir === undefined ? '없음. 파일을 올릴 수 없습니다' : long('upload', uploadDir)),
     line('보고서를 적을 노션 페이지', notionUrl === undefined ? '없음. 노션에 적지 않습니다' : long('notion', notionUrl)),
     line('브라우저 프로필', long('profile', profile)),
@@ -95,6 +150,11 @@ function approval(view: UiState, plan: PendingPlan): Section[] {
   const { revision, affectedFailures: lost, affectedInterrupted: cut, changes } = plan;
   const again = view.approvedRevision > 0;
   const before = seen !== undefined && seen.revision !== revision ? seen : undefined;
+  const list = listChecks(view);
+  const confirmList = (): void => {
+    listSeen = true;
+    render();
+  };
   const confirm = (): void => {
     seen = plan;
     render();
@@ -102,21 +162,24 @@ function approval(view: UiState, plan: PendingPlan): Section[] {
   return [
     ...(before ? [{ key: `swapped-${revision}`, data: before.revision, build: () => swappedBox(before, plan) }] : []),
     ...(again ? [{ key: `changes-${revision}`, data: plan, build: () => changesBox(plan, view.cases) }] : []),
-    { key: `scope-${revision}`, data: [view.config, view.secrets], build: () => scope(view) },
+    { key: `scope-${revision}`, data: [view.config, view.secrets, view.coverage, view.withoutList], build: () => scope(view) },
     {
       key: `plan-${revision}`, data: plan,
       build: () => el('section', { 'aria-label': '계획서' }, el('h2', {}, long('plan-title', plan.title)), el('p', {}, `케이스 ${plan.cases.length}개`),
         el('ul', { class: 'plain' }, ...plan.cases.map(planCase))),
     },
     {
-      key: `decide-${revision}`, data: before !== undefined,
+      key: `decide-${revision}`, data: [before !== undefined, list],
       build: () => el('section', { class: 'decide', 'aria-label': '승인' },
         again && el('p', { class: 'warn' }, lost.length || changes.length
           ? `다시 낸 계획서입니다. 달라진 케이스 ${changes.length}개, 결과에서 빠지는 실패 ${lost.length}건과 끊긴 액션 ${cut.length}건을 위에서 확인해 주세요.`
           : '다시 낸 계획서입니다. 케이스는 앞의 계획과 같습니다.'),
         before && el('p', { class: 'warn swapped' }, '읽는 사이에 계획서가 바뀌었습니다. 맨 위에서 달라진 것을 확인해 주세요.'),
         before && button('바뀐 계획서를 확인했습니다', confirm, { key: `seen-${revision}`, settle: true }),
-        button('승인', () => post('approve', { revision }), { key: `approve-${revision}`, class: 'approve', disabled: before !== undefined, settle: true }),
+        list === 'reading' && el('p', { class: 'hint' }, '범위 목록을 지난번에 승인한 것과 견주는 중입니다. 다 견주면 승인할 수 있습니다.'),
+        list === 'confirm' && el('p', { class: 'warn swapped' }, '지난번에 승인한 범위 목록과 달라졌거나, 다 견주지 못했거나, 아직 확인하지 않은 다른 이름의 목록이 있습니다. 위의 "테스트 범위 목록"에서 확인해 주세요.'),
+        list === 'confirm' && button(view.coverage ? '달라진 범위 목록을 확인했습니다' : '범위 목록 없이 도는 것을 확인했습니다', confirmList, { key: `list-seen-${revision}`, settle: true }),
+        button('승인', () => post('approve', { revision }), { key: `approve-${revision}`, class: 'approve', disabled: before !== undefined || list !== undefined, settle: true }),
         memo(`return-${revision}`, '되돌려 보낼 때의 메모'),
         button('되돌려 보내기', () => post('return', { memo: draft(`return-${revision}`) }), { key: `return-button-${revision}` })),
     },
@@ -331,6 +394,7 @@ follow(sections, (now) => {
   if (now?.runId !== view?.runId) {
     seen = undefined;
     shown = 0;
+    listSeen = false;
   }
   view = now;
   render();

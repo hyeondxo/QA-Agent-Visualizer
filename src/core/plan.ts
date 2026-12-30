@@ -1,6 +1,6 @@
 import type { Expectation, Plan, PlanCase, ProgramCheck } from './types.js';
 
-const MAX_TEXT = 4000;
+export const MAX_TEXT = 4000;
 const MAX_ITEMS = 200;
 export const CASE_ID = /^[A-Za-z0-9._-]{1,32}$/;
 /** how.state에 쓸 수 있는 것. 이 밖에 value=…도 된다 */
@@ -28,17 +28,17 @@ export function fields(v: unknown, path: string, known: string[]): Fields {
   return v as Fields;
 }
 
-export function text(v: unknown, path: string): string {
+export function text(v: unknown, path: string, max = MAX_TEXT): string {
   if (typeof v !== 'string') throw new PlanError(path, '글이어야 합니다');
   if (v.trim() === '') throw new PlanError(path, '비어 있습니다');
-  if (v.length > MAX_TEXT) throw new PlanError(path, `${MAX_TEXT}자를 넘습니다`);
+  if (v.length > max) throw new PlanError(path, `${max}자를 넘습니다`);
   return v;
 }
 
-function list<T>(v: unknown, path: string, parse: (item: unknown, path: string) => T): T[] {
+export function list<T>(v: unknown, path: string, parse: (item: unknown, path: string) => T, max = MAX_ITEMS): T[] {
   if (!Array.isArray(v)) throw new PlanError(path, '목록이어야 합니다');
   if (v.length === 0) throw new PlanError(path, '하나 이상 있어야 합니다');
-  if (v.length > MAX_ITEMS) throw new PlanError(path, `${MAX_ITEMS}개를 넘습니다`);
+  if (v.length > max) throw new PlanError(path, `${max}개를 넘습니다`);
   return v.map((item, i) => parse(item, `${path}[${i}]`));
 }
 

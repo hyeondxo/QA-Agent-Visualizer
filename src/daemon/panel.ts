@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 import type { BrowserContext, Page } from 'playwright';
 import { homeDir } from '../core/paths.js';
 import { UI_HEADER } from './auth.js';
+import type { RecordPage } from './host.js';
 
 const WIDTH = 400;
 const PROFILE_PREFIX = 'qav-panel-';
@@ -57,10 +58,10 @@ export class PanelWindow {
     await this.removing;
   }
 
-  /** 전체 기록 창. 패널과 같은 브라우저에 열어, 데몬이 붙이는 머리말을 함께 쓴다. 지난 주행을 보던 창이면 지금 주행으로 돌린다 */
-  async openRecord(): Promise<void> {
+  /** 전체 기록 창. 패널과 같은 브라우저에 열어, 데몬이 붙이는 머리말을 함께 쓴다. 지난 주행을 보던 창이면 지금 주행으로 돌린다. 모아 보기도 이 창에 연다 */
+  async openRecord(name: RecordPage = 'record'): Promise<void> {
     if (!this.context) return;
-    const url = `${this.origin}/record.html`;
+    const url = `${this.origin}/${name}.html`;
     const page = this.recordPage() ?? (this.record = await this.context.newPage());
     if (page.url() !== url) await page.goto(url);
     await page.bringToFront();

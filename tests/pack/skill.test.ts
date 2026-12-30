@@ -4,13 +4,14 @@ import { describe, expect, it } from 'vitest';
 import { parseArgs } from '../../src/cli/args.js';
 import { actionRequest, AGENT_COMMANDS, ERROR_CODES, HUMAN_COMMANDS, REPLIES } from '../../src/cli/main.js';
 import type { ReplyField, ReplyFields } from '../../src/cli/replies.js';
+import { parseCoverage } from '../../src/core/coverage.js';
 import { parsePlan, STATES } from '../../src/core/plan.js';
 import { validAction } from '../../src/daemon/requests.js';
 import { isolateHome, tempDir } from '../daemon/helpers.js';
-import { blocks, commandLines, fixed, inline, notionReport, planFormat, rows, section, skill, SKILL_DIR, words } from './guide.js';
+import { blocks, commandLines, coverageFormat, fixed, inline, notionReport, planFormat, rows, section, skill, SKILL_DIR, words } from './guide.js';
 
 isolateHome();
-const guides = { 'SKILL.md': skill, 'plan-format.md': planFormat, 'notion-report.md': notionReport };
+const guides = { 'SKILL.md': skill, 'plan-format.md': planFormat, 'coverage-format.md': coverageFormat, 'notion-report.md': notionReport };
 const header = /^---\n([\s\S]*?)\n---\n/.exec(skill)![1]!;
 const field = (name: string): string => new RegExp(`^${name}: (.*)$`, 'm').exec(header)![1]!;
 
@@ -53,12 +54,12 @@ describe('지침의 규칙', () => {
   });
 
   // 끼워 넣은 문장이나 뜻이 뒤집힌 문장은 프로그램이 알아볼 수 없어, 글 전체를 고정한다
-  it.each([['SKILL.md', 'skill'], ['references/plan-format.md', 'plan-format'], ['references/notion-report.md', 'notion-report'], ['examples/demo-plan.json', 'demo-plan']])(
+  it.each([['SKILL.md', 'skill'], ['references/plan-format.md', 'plan-format'], ['references/coverage-format.md', 'coverage-format'], ['references/notion-report.md', 'notion-report'], ['examples/demo-plan.json', 'demo-plan'], ['examples/demo-coverage.json', 'demo-coverage']])(
     '%s 전체가 고정한 글과 글자까지 같다', (file, copy) => expect(readFileSync(join(SKILL_DIR, file), 'utf8')).toBe(fixed(copy)));
 
   it('에이전트가 읽는 파일이 모두 고정돼 있다', () => {
     expect(readdirSync(SKILL_DIR, { recursive: true, encoding: 'utf8' }).filter((f) => /\.\w+$/.test(f)).sort()).toEqual(
-      ['SKILL.md', 'examples/demo-plan.json', 'references/notion-report.md', 'references/plan-format.md']);
+      ['SKILL.md', 'examples/demo-coverage.json', 'examples/demo-plan.json', 'references/coverage-format.md', 'references/notion-report.md', 'references/plan-format.md']);
   });
 
   it('노션에 적는 지침은 특정한 연결의 도구 이름이나 실제 노션 주소를 적지 않는다', () => {
@@ -92,7 +93,7 @@ describe('지침과 실제 명령', () => {
     ref: { '요소 번호': 'e12' }, text: { 글: '글', '고를 글': '글', '그 글': '글' }, secret: { '비밀값의 이름': 'demo-password' }, key: { 'Enter 같은 키': 'Enter' },
     file: { '파일 경로': join(uploadDir, 'a.txt') }, tab: { '탭 번호': '0' }, expect: { '기대 결과의 번호': '1', 문장: '됩니다' },
     verdict: { 'pass|fail': 'pass' }, reason: { '무엇을 보고 그렇게 판단했는지': '보았음', '확인하지 못한 까닭': '볼 수 없음' }, name: { '주행 이름': '연습' }, hosts: { '호스트,호스트': 'a.example,b.example' },
-    profile: { '프로필 이름': 'demo' }, account: { '계정 이름': 'demo' }, 'upload-dir': { 폴더: uploadDir }, notion: { 주소: 'https://notes.example/p' },
+    profile: { '프로필 이름': 'demo' }, account: { '계정 이름': 'demo' }, 'upload-dir': { 폴더: uploadDir }, notion: { 주소: 'https://notes.example/p' }, coverage: { '범위 목록 파일': 'qav-coverage.json' },
     unplanned: { 이유: '안내 창' }, note: { 까닭: '막힘' }, timeout: { 초: '30' },
   };
   const ARGUMENTS: Record<string, string> = { '계획서 파일': 'plan.json', '케이스 id': '1', '사람이 할 일 한 문장': '눌러 주세요' };
@@ -166,6 +167,7 @@ describe('지침과 실제 명령', () => {
     // 노션에 적는 지침은 qav report의 답만 본다
     for (const word of identifiers(notionReport)) expect([...vocabulary(REPLIES.report), 'qav'], word).toContain(word);
     for (const word of identifiers(planFormat)) expect([...planWords, ...roles], word).toContain(word);
+    for (const word of identifiers(coverageFormat)) expect(['name', 'title', 'source', 'areas', 'cases', 'id'], word).toContain(word);
   });
 
   it.each([
@@ -217,6 +219,30 @@ describe('지침과 실제 명령', () => {
     const text = section(skill, '4. 케이스를');
     for (const value of Object.keys({ ...REPLIES.check.clipped.values, ...REPLIES['case end'].clipped.values })) expect(inline(text), value).toContain(value);
     expect(commandLines(skill).filter((l) => l.includes('--verdict unchecked'))).toHaveLength(1);
+  });
+
+  it('coverage-format.md의 JSON과 본보기 범위 목록은 실제 검사를 지나고, 본보기 계획서의 케이스를 같은 id와 제목으로 담는다', () => {
+    const jsons = blocks(coverageFormat, 'json').map((b) => JSON.parse(b) as unknown);
+    expect(jsons).toHaveLength(1);
+    parseCoverage(jsons[0]);
+    const listed = parseCoverage(JSON.parse(readFileSync(join(SKILL_DIR, 'examples/demo-coverage.json'), 'utf8'))).areas.flatMap((a) => a.cases);
+    const plan = parsePlan(JSON.parse(readFileSync(join(SKILL_DIR, 'examples/demo-plan.json'), 'utf8')));
+    for (const c of plan.cases) expect(listed).toContainEqual({ id: c.id, title: c.title });
+    // 계획서에 없는 케이스가 있어야 "안 돌림"이 보인다
+    expect(listed.length).toBeGreaterThan(plan.cases.length);
+  });
+
+  it('돌릴 케이스를 열기 전에 목록과 맞춰 보고, 연 뒤에 목록에 없는 케이스를 찾았을 때의 두 길이 적혀 있다', () => {
+    const before = skill.slice(0, skill.indexOf('## 순서'));
+    for (const rule of ['`qav start` 전에 맞춰 보고', '써도 되는지 묻는다']) expect(before, rule).toContain(rule);
+    const text = section(skill, '2. 계획서를 만든다');
+    for (const rule of ['겹치지 않는 새 `id`', '"범위 목록에 없는 케이스"로 남는다', '[멈춤]을 누르고', '`qav start`로 새로 연다']) expect(text, rule).toContain(rule);
+    expect(section(skill, '1. 주행을 연다')).toContain('스스로 찾은 파일은 사람이 써도 된다고 한 뒤에');
+  });
+
+  it('범위 목록은 사람이 준 것만 쓰고, 빈 곳을 줄이려고 고치지 않는다고 적혀 있다', () => {
+    const text = section(skill, '2. 계획서를 만든다') + section(skill, '1. 주행을 연다');
+    for (const rule of ['사람이 준 파일만', '`id`와 제목을 그대로', '목록의 `id`로 끼워 넣지', '시켰을 때만', '빼지 않는다']) expect(text, rule).toContain(rule);
   });
 
   it('plan-format.md의 JSON은 모두 실제 검사를 지나고, 표와 목록이 받아들이는 것과 같다', () => {

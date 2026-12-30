@@ -65,7 +65,7 @@ export async function startDaemon(o: DaemonOptions = {}): Promise<Daemon> {
           dwellMs: o.dwellMs ?? dwellFromEnv(),
           headless: o.headless,
           openPanel: async () => panel?.open(),
-          openRecord: async () => panel?.openRecord(),
+          openRecord: async (page) => panel?.openRecord(page),
         });
       },
     });
