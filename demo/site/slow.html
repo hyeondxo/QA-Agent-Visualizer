@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>늦게 준비되는 화면 - Maple Notes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1>늦게 준비되는 화면</h1>
+  <button id="late" disabled>늦은 버튼</button>
+  <label>늦은 칸 <input id="field" disabled></label>
+  <p id="status">준비 중</p>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    $('late').onclick = () => { $('status').textContent = '눌림'; };
+    setTimeout(() => {
+      $('late').disabled = $('field').disabled = false;
+      $('status').textContent = '준비됨';
+    }, Number(new URLSearchParams(location.search).get('ms') ?? 1500));
+  </script>
+</body>
+</html>

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>설정 - Maple Notes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <button id="bell" onclick="this.dataset.on = '1'"><svg width="16" height="16" aria-hidden="true"><circle cx="8" cy="8" r="6"></circle></svg></button>
+  <h1>설정</h1>
+  <p>플랜: 팀 플랜</p>
+  <label>좌석 수 <input id="seats" inputmode="numeric" value="1"></label>
+  <label>결제 주기 <select id="cycle"><option value="month">매달</option><option value="year">매년</option></select></label>
+  <p>예상 결제: <span id="estimate"></span></p>
+  <button id="pay">결제</button>
+  <p id="charged"></p>
+  <p hidden>숨긴 안내</p>
+  <a href="docs.html" target="_blank">도움말</a>
+  <iframe title="결제 정보" src="{{payUrl}}/pay-frame.html"></iframe>
+  <script>
+    const PRICE = 12000;
+    const $ = (id) => document.getElementById(id);
+    const won = (n) => `${n.toLocaleString('ko-KR')}원`;
+    const amount = () => (Number($('seats').value) || 0) * PRICE;
+    const update = () => { $('estimate').textContent = won(amount()); };
+    $('seats').oninput = update;
+    // 실패하는 케이스를 연습하도록 결제 금액을 일부러 12원 많게 계산한다
+    $('pay').onclick = () => { $('charged').textContent = `결제 금액: ${won(amount() + 12)}`; };
+    update();
+  </script>
+</body>
+</html>

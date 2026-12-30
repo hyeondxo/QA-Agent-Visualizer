@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>메모 - Maple Notes</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1>메모</h1>
+  <p id="note">지어낸 메모 한 장</p>
+  <button id="delete">메모 지우기</button>
+  <p id="status"></p>
+  <script>
+    const $ = (id) => document.getElementById(id);
+    $('delete').onclick = () => {
+      const yes = confirm('메모를 지울까요?');
+      if (yes) $('note').remove();
+      $('status').textContent = yes ? '지웠습니다' : '지우지 않았습니다';
+    };
+  </script>
+</body>
+</html>
