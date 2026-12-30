@@ -80,6 +80,8 @@ interface Standing {
   at: number;
   /** 사람이 멈춤 */
   stopped: boolean;
+  /** 비밀값이 든 글을 거듭 거절해 도구가 닫음 */
+  refused: boolean;
   /** 사람이 계획서를 승인함 */
   approved: boolean;
   /** 무인 주행에서 등록된 비밀값이 든 글을 거절한 수 */
@@ -105,6 +107,7 @@ function standingOf(view: RunView, events: RunEvent[]): Standing {
   return {
     at: Date.parse(events.at(-1)!.at),
     stopped: view.phase === 'stopped' && view.stopReason === undefined,
+    refused: view.stopReason === 'secret_refused',
     approved: events.some((e) => e.type === 'plan_approved' && e.by !== 'tool'),
     refusals: view.config.unattended ? events.filter((e) => (e.type === 'plan_rejected' && e.secret) || (e.type === 'secret_refused' && !e.named)).length : 0,
   };
@@ -144,6 +147,7 @@ export async function aloneHeld(since: number): Promise<'stopped' | 'unread' | '
     if ((standing?.at ?? statSync(logFile(runId), { throwIfNoEntry: false })?.mtimeMs ?? 0) < since) return undefined;
     if (!standing) return 'unread';
     if (standing.stopped) return 'stopped';
+    if (standing.refused) return 'refused';
     if (standing.approved) return undefined;
     refusals += standing.refusals;
     if (refusals >= MAX_SUBMISSIONS) return 'refused';

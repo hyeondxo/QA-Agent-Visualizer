@@ -55,6 +55,12 @@ const closedRoot = (html: string) => active().evaluate((h) => {
   (window as unknown as { inner: Element }).inner = root.querySelector('iframe')!;
 }, html);
 
+/** 숨은 틀을 쉬지 않고 넣고 뺀다 */
+const flicker = (ms: number) => active().evaluate((every) => {
+  const at = document.querySelector('#flicker')!;
+  setInterval(() => void (at.firstChild ? at.firstChild.remove() : (at.innerHTML = '<iframe style="display:none"></iframe>')), every);
+}, ms);
+
 describe('누를 자리에 목록 밖의 틀이 있으면 누르지 않는다', () => {
   it.each([
     ['버튼', 'button', (f: string) => `<button aria-label="가기">${f}</button>`],
@@ -83,6 +89,24 @@ describe('누를 자리에 목록 밖의 틀이 있으면 누르지 않는다', 
     expect(await seen()).toBe('');
   });
 
+  it.each([0, 16])('보는 사이에 틀이 생기고 없어지는 화면(%dms마다)', async (ms) => {
+    await edit(`<button aria-label="가기">${FRAME()}</button><div id="flicker"></div>`);
+    const seen = await watched();
+    await flicker(ms);
+    for (let i = 0; i < 40; i++) await expect(perform({ kind: 'click', ref: (await find('button', '가기')).ref })).rejects.toEqual(outsideError);
+    expect(await seen()).toBe('');
+  });
+
+  it.each([['위', 'top:0', 'start'], ['아래', 'bottom:0', 'end']] as const)('%s의 고정 막대에 가려진 버튼은 옮겨서 바로 누른다', async (_where, side, block) => {
+    await edit(`<div style="height:3000px"></div><button onclick="document.title='눌림'">가려짐</button><div style="height:3000px"></div><div style="position:fixed;left:0;right:0;${side};height:80px;background:#ccc">막대</div>`);
+    await active().evaluate((to) => document.querySelector('button')!.scrollIntoView({ block: to }), block);
+    const { ref } = await find('button', '가려짐');
+    const from = Date.now();
+    await perform({ kind: 'click', ref });
+    expect(await active().title()).toBe('눌림');
+    expect(Date.now() - from).toBeLessThan(3000);
+  });
+
   it('틀 위를 덮은 것, 틀 옆에 있는 것, 목록 안의 틀은 누른다', async () => {
     await edit(`<div style="position:relative">${FRAME()}<button style="position:absolute;left:0;top:0;width:300px;height:100px" onclick="document.title='덮음'">덮음</button></div><button onclick="document.title='옆'">옆</button>`);
     await watched();
@@ -105,6 +129,15 @@ describe('초점이 목록 밖의 틀에 있으면 글쇠를 보내지 않는다
     const seen = await watched();
     await active().frames()[1]!.locator('input').focus();
     await expect(perform({ kind: 'press', key: 'Enter' })).rejects.toEqual(outsideError);
+    expect(await seen()).toBe('');
+  });
+
+  it.each([0, 16])('보는 사이에 틀이 생기고 없어지는 화면(%dms마다)', async (ms) => {
+    await edit(`${FRAME()}<div id="flicker"></div>`);
+    const seen = await watched();
+    await active().frames()[1]!.locator('input').focus();
+    await flicker(ms);
+    for (let i = 0; i < 40; i++) await expect(perform({ kind: 'press', key: 'Enter' })).rejects.toEqual(outsideError);
     expect(await seen()).toBe('');
   });
 

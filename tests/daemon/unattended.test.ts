@@ -234,6 +234,19 @@ describe('울타리 5: 비밀값을 맞혀 보는 길', () => {
     expect(engine.inputs).toEqual([]);
   });
 
+  it('비밀값 거절로 닫힌 뒤에는, 거절만 센 수가 서른 번이 안 돼도 사람이 다시 켜기 전에는 열지 않는다', async () => {
+    const s = await daemon();
+    await ask(s);
+    for (let i = 0; i < 10; i++) await s.agent('plan', { plan: { title: 'x' } });
+    await s.agent('plan', { plan });
+    for (let i = 0; i < 19; i++) await s.agent('act', { request: guess });
+    expect((await s.agent('status')).body).toMatchObject({ phase: 'stopped', stopReason: 'secret_refused' });
+    expect(await ask(s)).toMatchObject({ status: 409, body: { code: 'unattended', message: expect.stringMatching(/비밀값이 든 글을 거듭 거절/) } });
+    await sleep(100); // 한꺼번에 쌓은 사건의 시각은 1ms씩 밀려 지금보다 앞서 있을 수 있다
+    setUnattended(true);
+    expect((await ask(s)).status).toBe(200);
+  });
+
   it('주행을 나눠 맞혀도 이어서 세고, 서른 번이면 사람이 다시 켜기 전에는 열지 않는다. 계획서에 든 것도 센다', async () => {
     const s = await daemon();
     const secretPlan = { ...plan, title: SECRET };
@@ -245,7 +258,7 @@ describe('울타리 5: 비밀값을 맞혀 보는 길', () => {
       await s.agent('done', {});
     }
     expect((await ask(s)).body.message).toMatch(/비밀값이 든 글을 거듭 거절/);
-    await sleep(5);
+    await sleep(100); // 한꺼번에 쌓은 사건의 시각은 1ms씩 밀려 지금보다 앞서 있을 수 있다
     setUnattended(true);
     expect((await ask(s)).status).toBe(200);
   });

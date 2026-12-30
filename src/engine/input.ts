@@ -52,7 +52,9 @@ interface Point {
 
 /** frame 안에 끼워진 틀 가운데 fits인 것을 끝까지 따라간다. 틀의 요소에서 바깥으로 살피므로 닫힌 shadow DOM 안에 있어도 안다 */
 async function innermost(frame: Frame, fits: (el: ElementHandle) => Promise<boolean>): Promise<Frame> {
-  const inside = await Promise.all(frame.childFrames().map(async (child) => {
+  // 목록은 한 번만 읽는다. 보는 사이에 틀이 생기거나 없어져도 답과 틀이 어긋나지 않는다
+  const children = frame.childFrames();
+  const inside = await Promise.all(children.map(async (child) => {
     try {
       return await fits(await child.frameElement());
     } catch (e) {
@@ -60,7 +62,7 @@ async function innermost(frame: Frame, fits: (el: ElementHandle) => Promise<bool
       throw e;
     }
   }));
-  const next = frame.childFrames().length === inside.length ? frame.childFrames()[inside.indexOf(true)] : undefined;
+  const next = children[inside.indexOf(true)];
   return next ? innermost(next, fits) : frame;
 }
 
@@ -133,7 +135,8 @@ export class Input {
   private async hovered(): Promise<void> {
     for (const state of ['visible', 'enabled', 'stable'] as const) await this.ready(() => this.el.waitForElementState(state, this.limits()), 'not_ready');
     await this.ready(() => this.el.scrollIntoViewIfNeeded(this.limits()), 'not_ready');
-    for (const until = Date.now() + READY_MS; ; await new Promise((r) => setTimeout(r, 50))) {
+    const until = Date.now() + READY_MS;
+    for (let tries = 0; ; tries++) {
       this.assertGoing();
       const at = await this.point();
       if (await this.receives(at)) {
@@ -141,6 +144,10 @@ export class Input {
         if (await this.receives(at)) return;
       }
       if (Date.now() > until) throw new EngineError('not_ready');
+      // 이미 창 안에 있으면 위의 스크롤은 아무것도 하지 않는다. 고정된 막대에 가려졌을 수 있어 자리를 바꿔 가며 다시 본다
+      const block = (['center', 'end', 'start'] as const)[tries % 3]!;
+      await this.el.evaluate((el, to) => el.scrollIntoView({ block: to, inline: to, behavior: 'instant' }), block);
+      await new Promise((r) => setTimeout(r, 50));
     }
   }
 

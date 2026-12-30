@@ -324,7 +324,7 @@ export async function buildBoard({ runs, unread, older }: Digests, current: stri
       ];
       const renamed = listed !== undefined && listed !== c.title;
       return {
-        id: safe(id), title: safe(listed ?? c.title), result: c.result, flagged: doubts.length > 0 || renamed,
+        id: safe(id), title: safe(listed ?? c.title), result: c.result, flagged: doubts.length > 0 || renamed || (c.result === 'pass' && untouched.length > 0),
         ...(renamed ? { runTitle: safe(c.title) } : {}),
         notes: [...doubts, ...(c.result === 'needs_human' && !canJudge ? [run.unattended ? NOT_JUDGED : NO_MORE] : []), ...(run.phase === 'stopped' ? [STOPPED_RUN] : []), ...(at > 0 ? [ALONE_LATER] : []), ...untouched],
         ...(personFailed ? { failedByPerson: true as const } : {}),

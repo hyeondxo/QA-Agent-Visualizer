@@ -76,6 +76,7 @@ it('사람 주행에서 실패하고 무인 주행이 통과시킨 케이스는 
   expect(await row(page, '1').innerText()).toContain('사람 주행에서는 실패');
   expect(await row(page, '2').innerText()).toContain('가장 최근 주행의 계획에 있었으나 손대지 않음');
   await shows(page, '사람 주행에서는 실패했고 그 뒤 무인 주행만 돈 케이스 1개');
+  await shows(page, '통과 가운데 살펴볼 것 2개');
 });
 
 it('사람이 승인하는 주행의 패널에는 그런 글이 없다', async () => {
