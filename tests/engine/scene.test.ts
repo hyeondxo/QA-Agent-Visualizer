@@ -400,12 +400,22 @@ describe('맞은 글이 보이는 모양', () => {
     expect(await check(LONG)).toEqual({ ok: true, actual: LONG });
   });
 
-  it('한 줄로 줄인 칸에 같은 글이 수만 번 있어도 오래 멈추지 않고 알린다', async () => {
-    await edit(`<div style="${cut}"><b>처음</b>${'<i> 되풀이</i>'.repeat(30_000)}</div>`);
-    await active().evaluate(() => void (document.querySelector('b')!.textContent = '처음'.repeat(40)));
-    const at = Date.now();
+  it('한 줄로 줄인 칸에 같은 글이 아주 많아도 앞의 300곳까지만 살피고 알린다', async () => {
+    const places = 2_000;
+    await edit(`<div style="${cut}"><b>${'처음'.repeat(40)}</b>${'<i> 되풀이</i>'.repeat(places)}</div>`);
+    // 걸린 시간은 컴퓨터마다 다르므로, 잘려 보이는지 살핀 자리를 센다. 살필 때마다 그 글을 담은 요소의 모양을 묻는다
+    await active().evaluate(() => {
+      const seen = new Set<Element>();
+      const real = window.getComputedStyle;
+      window.getComputedStyle = (el, pseudo) => (el.tagName === 'I' && seen.add(el), real(el, pseudo));
+      Object.assign(window, { looked: () => seen.size });
+    });
+    const looked = () => active().evaluate(() => (window as unknown as { looked(): number }).looked());
+    await s.engine.visibleText();
+    expect(await looked()).toBe(0); // 글을 읽는 것만으로는 세지 않는다
     expect(await check('되풀이')).toMatchObject({ ok: true, clipped: true });
-    expect(Date.now() - at).toBeLessThan(4_000);
+    expect(await looked()).toBeGreaterThan(0);
+    expect(await looked()).toBeLessThanOrEqual(300);
   });
 
   it('끼워진 틀 안의 글도 본다', async () => {
