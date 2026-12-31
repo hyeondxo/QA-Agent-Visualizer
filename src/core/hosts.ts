@@ -37,6 +37,9 @@ const LOOPBACK = /^(127\.\d+\.\d+\.\d+|\[::1\]|(.+\.)?localhost)$/;
 /** 이 컴퓨터의 서버에 닿을 수 있는 나머지 표기. 0.0.0.0과 [::], 그리고 127.x.x.x나 0.0.0.0을 품은 IPv6 */
 const ALSO_HERE = /^(0\.0\.0\.0|\[::\]|\[::(ffff:)?7f[0-9a-f]{2}:[0-9a-f]{1,4}\]|\[::ffff:0:0\])$/;
 
+/** 무인 주행이 갈 수 있는 호스트 이름인지. 비밀값과 같은 좁은 모음만 받고 와일드카드는 받지 않는다 */
+export const unattendedHost = (host: string): boolean => !host.includes('*') && LOOPBACK.test(host);
+
 /** 이 컴퓨터를 가리키는 대상 주소인지. 같은 곳을 도는 주행을 알아보는 데만 쓰고, 비밀값을 넣을지는 이것으로 정하지 않는다 */
 export function pointsHere(host: string): boolean {
   const h = host.toLowerCase().replace(/\.$/, '');

@@ -36,6 +36,7 @@ describe('모아 보기의 경로', () => {
     await s.agent('plan', { plan });
     await s.ui('approve', { revision: 1 });
     expect((await s.ui('coverage')).body).toMatchObject({ running: true, unread: 0 });
+    await s.agent('check', { caseId: '1', index: 0, verdict: 'unchecked', reason: '볼 수 없음' });
     await s.agent('done', { timeoutMs: 0 });
     const { body } = await s.ui('coverage');
     expect(body.running).toBe(false);

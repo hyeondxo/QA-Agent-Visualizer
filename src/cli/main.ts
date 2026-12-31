@@ -2,6 +2,8 @@ import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { MAX_COVERAGE_BYTES } from '../core/coverage.js';
 import { profileDir } from '../core/paths.js';
+import { setUnattended } from '../core/unattended.js';
+import { version } from '../core/version.js';
 import { KeyringSecretStore, secretNameProblem, secretProblem } from '../core/secrets.js';
 import type { SecretStore } from '../core/secrets.js';
 import { hostPatternProblem } from '../core/hosts.js';
@@ -123,6 +125,8 @@ const COMMANDS: Record<string, Run> = {
       ...(notionUrl === undefined ? {} : { notionUrl }),
       ...(uploadDir === undefined ? {} : { uploadDir: resolve(uploadDir) }),
       ...(coverage === undefined ? {} : { coverage: readCoverage(coverage) }),
+      ...(p.get('unattended') === undefined ? {} : { unattended: true }),
+      ...(p.get('headless') === undefined ? {} : { headless: true }),
     };
     return (await ensureDaemon(io.spawnDaemon ?? spawnDaemon)).call('POST', 'start', { config });
   },
@@ -188,11 +192,18 @@ const COMMANDS: Record<string, Run> = {
     secretsOf(io).remove(p.argument!);
     return { removed: p.argument };
   },
+  unattended: async (p) => {
+    if (p.argument !== 'on' && p.argument !== 'off') throw new CliError('usage', 'on이나 off를 적어야 합니다');
+    setUnattended(p.argument === 'on');
+    const status = await (await Client.find())?.call('GET', 'status');
+    // 끈 사람이 이미 도는 것까지 멈춘 줄 알지 않게 한다
+    return { unattended: p.argument, ...(p.argument === 'off' && status?.unattended && status.state === 'active' ? { running: true } : {}) };
+  },
   panel: async (_p, io) => (await ensureDaemon(io.spawnDaemon ?? spawnDaemon)).call('POST', 'panel'),
   'profile reset': async (p) => {
-    let dir: string;
+    let dirs: string[];
     try {
-      dir = profileDir(p.argument!);
+      dirs = [profileDir(p.argument!), profileDir(p.argument!, true)].filter((d) => existsSync(d));
     } catch {
       throw new CliError('usage', '프로필의 이름이 틀렸습니다');
     }
@@ -201,8 +212,8 @@ const COMMANDS: Record<string, Run> = {
     if (status && status.profile === p.argument && status.phase !== 'finalized') {
       throw new CliError('busy', '이 프로필을 쓰는 브라우저가 떠 있습니다. qav stop-daemon을 먼저 해 주세요');
     }
-    if (!existsSync(dir)) throw new CliError('usage', '없는 프로필입니다');
-    rmSync(dir, { recursive: true });
+    if (dirs.length === 0) throw new CliError('usage', '없는 프로필입니다');
+    for (const dir of dirs) rmSync(dir, { recursive: true });
     return { reset: p.argument };
   },
   demo: async (_p, io) => {
@@ -225,10 +236,6 @@ const COMMANDS: Record<string, Run> = {
 };
 
 const secretsOf = (io: CliIo): SecretStore => io.secrets ?? new KeyringSecretStore();
-
-function version(): string {
-  return (JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as { version: string }).version;
-}
 
 /** 종료 코드를 돌려준다. 성공은 0, 실패는 2 */
 export async function main(argv: string[], io: CliIo): Promise<number> {

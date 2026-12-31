@@ -51,16 +51,27 @@ describe('계산 규칙', () => {
     expect(rowOf(s, '1').runTitle).toBeUndefined();
   });
 
-  it('3. 손대기 전에 멈춘 케이스는 돌리지 않은 것이고, 에이전트가 다 돌았다고 한 주행에서 손대지 않은 것은 미확인이다', async () => {
+  it('3. 손대기 전에 멈춘 케이스는 돌리지 않은 것이고, 다 돌았다고 한 주행에서도 같다. 앞의 결과를 두고 손대지 않았다고 적는다', async () => {
     const first = writeRun(D(1), [...approve(planOf(kase('1'), kase('2'))), ...did('1', 'pass'), ...did('2', 'pass'), ...DONE], maple('1', '2', '3'));
     writeRun(D(2), [...approve(planOf(kase('1'), kase('2'), kase('3'))), ...did('1', 'pass'), { type: 'stopped' }], maple('1', '2', '3'));
     let s = await scope();
     expect(results(s)).toEqual({ 1: 'pass', 2: 'pass', 3: 'none' });
     expect(rowOf(s, '2').last!.runId).toBe(first);
     expect(rowOf(s, '2').history).toHaveLength(1);
-    writeRun(D(3), [...approve(planOf(kase('2'))), ...DONE], maple('1', '2', '3'));
+    const UNTOUCHED = '가장 최근 주행의 계획에 있었으나 손대지 않음';
+    expect(['1', '2', '3'].map((id) => rowOf(s, id).notes)).toEqual([['멈춘 주행'], [UNTOUCHED], [UNTOUCHED]]);
+    // 지켜진 통과는 살펴볼 것이다. 돌린 적이 없는 것은 이미 안 돌림으로 보인다
+    expect(['1', '2', '3'].map((id) => rowOf(s, id).flagged)).toEqual([false, true, false]);
+    // 케이스를 끝냈다고만 한 것은 손댄 것이 아니다
+    writeRun(D(3), [...approve(planOf(kase('2'), kase('3'))), { type: 'case_ended', caseId: '3' }, ...DONE], maple('1', '2', '3'));
     s = await scope();
-    expect(results(s)[2]).toBe('unchecked');
+    expect(results(s)).toEqual({ 1: 'pass', 2: 'pass', 3: 'none' });
+    expect(rowOf(s, '2')).toMatchObject({ last: { runId: first }, notes: [UNTOUCHED] });
+    writeRun(D(4), [...approve(planOf(kase('2'))), ...did('2', 'pass'), ...DONE], maple('1', '2', '3'));
+    expect(rowOf(await scope(), '2')).toMatchObject({ notes: [], flagged: false });
+    writeRun(D(5), [...approve(planOf(kase('3'))), ...did('3', 'fail'), ...DONE], maple('1', '2', '3'));
+    writeRun(D(6), [...approve(planOf(kase('3'))), ...DONE], maple('1', '2', '3'));
+    expect(rowOf(await scope(), '3')).toMatchObject({ result: 'fail', notes: [UNTOUCHED], flagged: false });
   });
 
   it('4. 멈춘 주행의 결과를 그대로 쓰고 멈췄다고 적는다. 끊긴 케이스는 앞의 통과를 덮는 미확인이다', async () => {
@@ -325,7 +336,7 @@ describe('읽지 못한 것', () => {
   });
 
   it('최근 200개만 보고, 보지 않은 수를 알린다', async () => {
-    for (let i = 0; i < MAX_SEEN + 3; i++) writeRun(new Date(Date.parse(D(1)) + i * 60_000).toISOString(), [...approve(planOf(kase(i === 0 ? 'old' : '1'))), ...DONE]);
+    for (let i = 0; i < MAX_SEEN + 3; i++) writeRun(new Date(Date.parse(D(1)) + i * 60_000).toISOString(), [...approve(planOf(kase(i === 0 ? 'old' : '1'))), ...did(i === 0 ? 'old' : '1', 'pass'), ...DONE]);
     const b = await board();
     expect(MAX_SEEN).toBe(200);
     expect(b.older).toBe(3);

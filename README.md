@@ -2,7 +2,7 @@
 
 [![ci](https://github.com/hyeondxo/QA-Agent-Visualizer/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hyeondxo/QA-Agent-Visualizer/actions/workflows/ci.yml)
 
-QA 에이전트가 브라우저를 스스로 몰며 시험하는 동안, 사람이 옆 패널에서 무엇을 하는지 함께 보고 멈출 수 있게 하는 로컬 도구입니다. 에이전트는 `qav` 명령으로만 전용 브라우저를 다루고, 사람이 계획서를 승인하기 전에는 아무것도 누를 수 없습니다. 모든 것이 내 컴퓨터 안에서 돌고, 끝나면 기록과 보고서가 폴더에 남습니다.
+QA 에이전트가 브라우저를 스스로 몰며 시험하는 동안, 사람이 옆 패널에서 무엇을 하는지 함께 보고 멈출 수 있게 하는 로컬 도구입니다. 에이전트는 `qav` 명령으로만 전용 브라우저를 다루고, 사람이 계획서를 승인하기 전에는 아무것도 누를 수 없습니다(예외는 이 컴퓨터의 서버로만 가는 [무인 주행](#사람-없이-도는-주행) 하나입니다). 모든 것이 내 컴퓨터 안에서 돌고, 끝나면 기록과 보고서가 폴더에 남습니다.
 
 | 계획서 승인 | 주행 중 | 전체 기록 |
 | --- | --- | --- |
@@ -115,6 +115,17 @@ claude plugin install qav@qa-agent-visualizer
 
 양식은 [테스트 범위 목록의 모양](plugin/skills/qav-browser-qa/references/coverage-format.md)에, 본보기는 [demo-coverage.json](plugin/skills/qav-browser-qa/examples/demo-coverage.json)에 있습니다.
 
+## 사람 없이 도는 주행
+
+이 컴퓨터에서 도는 서버를 에이전트가 혼자 시험하게 할 때 `qav start`에 `--unattended`를 더합니다. 도구가 계획서를 바로 승인하고 `qav done`에서 마무리합니다. `--headless`를 더하면 창도 띄우지 않습니다.
+
+- 대상 주소는 `127.x.x.x`, `[::1]`, `localhost`와 그 하위 이름만 됩니다. 비밀값과 파일 올리기는 쓸 수 없습니다.
+- 사람이 판단할 항목은 판단 대기로 남고 통과로 세지 않습니다.
+- 패널, 전체 기록, 보고서, 모아 보기에 사람이 승인하지 않은 주행이라고 적힙니다.
+- 같은 이름의 프로필을 적어도 사람이 로그인해 둔 프로필을 쓰지 않습니다.
+- 사람이 마지막 주행을 멈췄으면 열리지 않습니다. 사람이 승인하는 주행을 한 번 돌거나 `qav unattended on`을 다시 실행하면 열립니다.
+- **처음에는 꺼져 있습니다.** 쓰려면 사람이 터미널에서 `qav unattended on`을 한 번 실행하고, 다시 막으려면 `qav unattended off`를 실행합니다. 켜면 이 컴퓨터의 서버라면 무엇이든 승인 없이 대상이 될 수 있습니다. 포트 포워딩으로 연 운영 관리 화면이나 DB 화면도 그렇습니다. 켜기 전에 [알려진 한계](docs/known-limits.md#무인-주행)를 읽어 주세요.
+
 ## 명령
 
 옵션의 뜻과 답의 속성은 `qav <명령> --help`에 있습니다.
@@ -125,7 +136,7 @@ claude plugin install qav@qa-agent-visualizer
 
 | 명령 | 하는 일 |
 | --- | --- |
-| `qav start --name <이름> --hosts <a,b> --profile <이름>` | 주행을 엽니다. `--account`(여러 번), `--notion`, `--upload-dir`, `--coverage`(테스트 범위 목록)를 더할 수 있습니다. `--notion`의 주소는 보고서 정보에 실릴 뿐이고, 적는 것은 노션 연결이 있는 에이전트입니다 |
+| `qav start --name <이름> --hosts <a,b> --profile <이름>` | 주행을 엽니다. `--account`(여러 번), `--notion`, `--upload-dir`, `--coverage`(테스트 범위 목록)를 더할 수 있습니다. `--unattended`와 `--headless`는 [사람 없이 도는 주행](#사람-없이-도는-주행)에 씁니다. `--notion`의 주소는 보고서 정보에 실릴 뿐이고, 적는 것은 노션 연결이 있는 에이전트입니다 |
 | `qav plan submit <계획서.json>` | 계획서를 내고 승인을 청합니다 |
 | `qav plan wait` | 승인(`approved`)이나 되돌림(`returned`과 `memo`)을 기다립니다 |
 | `qav snapshot` | 지금 화면의 요소와 번호, 탭 목록을 읽습니다. 창 밖에 있는 것까지 페이지 전체를 읽습니다. 계획의 한 줄이 읽기만 하는 일이면 `--case <번호> --step <번호>`를 더해 그 줄을 읽기로 했다고 남깁니다 |
@@ -133,7 +144,7 @@ claude plugin install qav@qa-agent-visualizer
 | `qav check --case <번호> --expect <번호>` | 기대 결과 하나를 확인합니다. 에이전트가 판정하는 항목이면 `--verdict pass\|fail --reason <이유>`. 확인하지 못했으면 `--verdict unchecked --reason <까닭>`으로 미확인으로 남깁니다 |
 | `qav flag --case <번호> --ref <번호>` | 화면에 지시처럼 보이는 글이 있다고 알립니다. 요소로 가리킬 수 없으면 `--ref` 대신 `--text <글>` |
 | `qav case end <번호>` | 케이스를 끝냅니다 |
-| `qav human <해 줄 일>` | 사람에게 일을 청하고 답(`done`, `cannot`)을 기다립니다. 계획의 한 줄이면 `--case <번호> --step <번호>`를 더합니다 |
+| `qav human <해 줄 일>` | 사람에게 일을 청하고 답(`done`, `cannot`)을 기다립니다. 무인 주행이면 바로 `absent`로 답합니다. 계획의 한 줄이면 `--case <번호> --step <번호>`를 더합니다 |
 | `qav done` | 다 돌았다고 알리고 사람의 마무리를 기다립니다. `--note <글>` |
 | `qav status` | 상태를 봅니다. `state`는 `no_daemon`, `no_run`, `active`, `ended` |
 | `qav report` | 끝난 주행이면 보고서 파일과 그림의 전체 경로를, 끝나지 않았으면 주행 폴더와 단계를 돌려줍니다 |
@@ -152,12 +163,13 @@ claude plugin install qav@qa-agent-visualizer
 | --- | --- |
 | `qav secret set <이름> --host <호스트>` | 비밀값을 등록합니다. 값은 따로 묻습니다 |
 | `qav secret list`, `qav secret rm <이름>` | 등록한 이름을 보거나 지웁니다 |
+| `qav unattended on`, `qav unattended off` | 에이전트가 사람 없이 도는 주행을 열 수 있게 하거나 열지 못하게 합니다. 처음에는 꺼져 있습니다. 사람이 주행을 멈춘 뒤에 다시 `on`을 실행하면 무인 주행을 또 열 수 있습니다. 이미 도는 주행은 멈추지 않습니다 |
 | `qav panel` | 닫은 옆 패널을 다시 엽니다 |
 | `qav profile reset <이름>` | 브라우저 프로필을 지워 로그인을 처음으로 되돌립니다 |
 | `qav demo` | 연습용 사이트를 띄웁니다 |
 | `qav stop-daemon` | 뒤에서 도는 프로그램과 브라우저를 닫습니다 |
 
-승인, 되돌려 보내기, 일시중지, 재개, 멈춤, 판단, 마무리는 명령이 없고 화면의 버튼으로만 됩니다.
+승인, 되돌려 보내기, 일시중지, 재개, 멈춤, 판단, 마무리는 명령이 없고 화면의 버튼으로만 됩니다. 무인 주행의 승인과 마무리는 도구가 합니다.
 
 ### 오류 코드
 
@@ -175,7 +187,7 @@ claude plugin install qav@qa-agent-visualizer
 | `bad_request` | 요청의 내용이 틀림 |
 | `busy` | 앞의 명령이 끝나지 않았거나 사람 차례임 |
 | `stale` | 화면이 바뀌어 요소 번호가 낡음. snapshot을 다시 한다 |
-| `host` | 대상 주소 목록 밖으로 가거나 목록 밖의 탭이나 틀을 쓰려다 막힘 |
+| `host` | 대상 주소 목록 밖으로 가거나 목록 밖의 탭이나 틀을 쓰려다 막힘. 무인 주행에서는 새 창으로 보내는 폼도 막힌다 |
 | `secret_site` | 비밀값을 넣어도 되는 사이트가 아님 |
 | `wrong_element` | 그 요소에는 할 수 없는 액션이라 하지 않음. 케이스의 실패로 남지 않는다 |
 | `bad_value` | 그 칸에 넣을 수 없는 값이라 하지 않음. 케이스의 실패로 남지 않는다 |
@@ -187,6 +199,7 @@ claude plugin install qav@qa-agent-visualizer
 | `engine` | 브라우저에서 오류가 남 |
 | `no_view` | 사람의 화면에 보일 상태를 만들지 못해 새 일을 받지 않음. 사람에게 알린다 |
 | `run_full` | 이 주행의 기록이 상한에 닿음. qav done으로 끝내고 새 주행에서 이어 간다 |
+| `unattended` | 무인 주행에서는 할 수 없는 일이거나, 무인 주행이 꺼져 있거나, 사람이 주행을 멈춘 뒤라 무인 주행을 열 수 없음 |
 | `too_large` | 보낸 것이 너무 큼 |
 | `unauthorized` | 열쇠값이 맞지 않음. 다른 데몬이 돌고 있을 수 있다 |
 | `forbidden` | 이 도구가 보낸 요청이 아님 |

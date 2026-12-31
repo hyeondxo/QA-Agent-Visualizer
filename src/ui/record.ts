@@ -4,9 +4,9 @@ import { pastRun, post, runs } from './api.js';
 import type { State } from './api.js';
 import { button, draft, el, focusOn, fold, lines, long, memo } from './dom.js';
 import type { Child, Section } from './dom.js';
-import { caseTags, clock, cutShort, engineText, FLAGS, FLAGS_HINT, JUDGE, noShotText, OMITTED, PARTLY, passNotes, PHASE, PRIOR_UNVERIFIED, readNote, retriedTag, sceneText, sinceScene, STEPS_BY, stepsBy, STOPPED, tally, undecided, UNDONE, undoneSteps, verdictTag, verifyText, when } from './labels.js';
+import { caseTags, clock, cutShort, engineText, FLAGS, FLAGS_HINT, JUDGE, NOT_JUDGED, noShotText, OMITTED, PARTLY, passNotes, PHASE, PRIOR_UNVERIFIED, readNote, retriedTag, sceneText, sinceScene, STEPS_BY, stepsBy, STOPPED, tally, undecided, UNDONE, undoneSteps, verdictTag, verifyText, when } from './labels.js';
 import { app, follow, goRecord as go, message, pages, showProblems, top } from './page.js';
-import { dot, flagRow, legend, line, priorFailure, priorUnverified, row, said, summaryTable, tag, tags } from './rows.js';
+import { dot, flagRow, legend, line, priorFailure, priorUnverified, row, said, summaryTable, tag, tags, unattendedNote } from './rows.js';
 import { flat } from './text.js';
 import { splitActions, timeline, turnCase } from './timeline.js';
 
@@ -83,7 +83,7 @@ function judging(c: CaseView, x: ExpectationView, index: number, v: UiState): Se
   const earlier = x.earlierScenes ?? [];
   const since = sinceScene(x);
   return {
-    key, data: [x, looked, missing, editable, note, earlier.map((s) => broken.has(s.screenshot ?? ''))],
+    key, data: [x, v.config.unattended, looked, missing, editable, note, earlier.map((s) => broken.has(s.screenshot ?? ''))],
     build: () => el('section', { class: 'row judge', 'aria-label': `사람이 판단할 항목 ${index + 1}` },
       tags([x.verdict ? verdictTag(x.verdict) : { text: '판단 대기', tone: 'human' }, { text: `판정: ${JUDGE.human}`, tone: 'wait' }, retriedTag(x)]),
       el('p', { class: 'what' }, `기대 결과 ${index + 1}. `, long(`${key}-text`, x.text)),
@@ -92,6 +92,7 @@ function judging(c: CaseView, x: ExpectationView, index: number, v: UiState): Se
       x.sceneAt !== undefined && line('찍은 시각', clock(x.sceneAt)),
       since !== undefined && el('p', { class: 'warn' }, `${since}. 지금의 화면은 이 장면과 다를 수 있습니다.`),
       earlier.length > 0 && fold(`${key}-earlier`, `앞서 찍은 장면 ${earlier.length}개`, () => earlier.map((s) => el('div', {}, line('찍은 시각', clock(s.at)), picture(s, x.text), sceneNote(s)))),
+      v.config.unattended && !x.verdict && el('p', { class: 'warn' }, NOT_JUDGED),
       x.reason !== undefined && line('메모', lines(`${key}-reason`, x.reason)),
       history.length > 0 && line('앞의 판단', history.map((a) => `${clock(a.at)} ${verdictTag(a.verdict).text}`).join(', ')),
       editable && missing && el('p', { class: 'warn' }, '이 항목에는 판단할 장면이 없습니다. 전용 브라우저에서 직접 본 것이 아니면 통과로 하지 말아 주세요.'),
@@ -177,8 +178,9 @@ function pinned(v: UiState): Section {
   const left = undecided(v);
   const live = past === null;
   return {
-    key: 'pinned', data: [v.runId, v.config.name, v.phase, left, tally(v)],
+    key: 'pinned', data: [v.runId, v.config.name, v.phase, left, tally(v), v.secretsRefused],
     build: () => el('header', {},
+      unattendedNote(v),
       el('p', { class: 'head' }, el('span', { class: 'clip title' }, flat(v.config.name)), tag(PHASE[v.phase]), el('span', { class: 'time' }, when(v.startedAt))),
       !live && el('p', { class: 'warn' }, '지난 주행입니다. 읽기만 할 수 있습니다.'),
       summaryTable(v),
@@ -205,7 +207,7 @@ function runList(): Section {
     build: () => el('nav', { class: 'runs', 'aria-label': '지난 주행' }, fold('runs', `주행 목록 ${known.length}개`, () => [
       past !== null && button('지금 주행으로 돌아가기', () => go(), { key: 'runs-now' }),
       known.length === 0 ? message('남은 기록이 없습니다') : el('ul', { class: 'plain' }, ...known.map((r) => el('li', {},
-        button(`${when(r.startedAt)} ${flat(r.name).slice(0, 100)} (${PHASE[r.phase].text})`, () => go(r.current ? undefined : r.runId), { key: `run-${r.runId}`, current: r.runId === here })))),
+        button(`${when(r.startedAt)} ${flat(r.name).slice(0, 100)} (${r.unattended ? '무인, ' : ''}${PHASE[r.phase].text})`, () => go(r.current ? undefined : r.runId), { key: `run-${r.runId}`, current: r.runId === here })))),
     ])),
   };
 }

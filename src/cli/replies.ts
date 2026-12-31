@@ -50,14 +50,17 @@ const PHASE = {
 
 const STOP_REASON = {
   summary: '사람이 누르지 않았는데 멈춘 까닭',
-  values: { browser_closed: '전용 브라우저의 창이 닫힘', restarted: '도구가 다시 시작됨', launch_failed: '전용 브라우저를 띄우지 못함' },
+  values: { browser_closed: '전용 브라우저의 창이 닫힘', restarted: '도구가 다시 시작됨', launch_failed: '전용 브라우저를 띄우지 못함', no_plan: '승인된 계획 없이 qav done으로 끝낸 무인 주행', secret_refused: '비밀값이 든 글을 거듭 거절해 도구가 닫은 무인 주행' },
 } satisfies ReplyField;
+
+const UNATTENDED = { summary: '있으면 사람 없이 도는 주행. 사람이 아니라 도구가 계획서를 승인함' } satisfies ReplyField;
 
 const REPORT: FieldsOf<ReportInfo> = {
   runId: { summary: '주행의 번호' },
   name: { summary: '주행의 이름' },
   phase: PHASE,
   stopReason: STOP_REASON,
+  unattended: UNATTENDED,
   ended: { summary: '마무리했거나 멈춰서 더 바뀌지 않음' },
   runDir: { summary: '기록과 그림이 든 폴더' },
   report: { summary: '보고서 파일의 전체 경로. 끝나지 않은 주행이면 null' },
@@ -147,11 +150,11 @@ const check: FieldsOf<CheckOutcome> = {
 
 const human: FieldsOf<HumanAnswer> = {
   status: { summary: '사람이 답했는지', values: { answered: '답함', waiting: '아직 답하지 않음' } },
-  outcome: { summary: '사람의 답', values: { done: '다 함', cannot: '못 함' } },
+  outcome: { summary: '사람의 답', values: { done: '다 함', cannot: '못 함', absent: '무인 주행이라 사람이 없음. 청한 일은 되지 않았다' } },
 };
 
-const done: FieldsOf<{ status: 'finalized' | 'waiting' } & Partial<ReportInfo>> = {
-  status: { summary: '사람이 마무리했는지', values: { finalized: '마무리함. 보고서의 자리가 함께 온다', waiting: '아직 마무리하지 않음' } },
+const done: FieldsOf<{ status: 'finalized' | 'closed' | 'waiting' } & Partial<ReportInfo>> = {
+  status: { summary: '사람이 마무리했는지', values: { finalized: '마무리함. 보고서의 자리가 함께 온다', closed: '승인된 계획이 없어 마무리하지 않고 닫은 무인 주행. 새 주행을 열 수 있다', waiting: '아직 마무리하지 않음' } },
   ...REPORT,
 };
 
@@ -162,6 +165,7 @@ const status: FieldsOf<Omit<RunStatus, 'state'> & { state: RunStatus['state'] | 
   profile: { summary: '브라우저 프로필의 이름' },
   phase: PHASE,
   stopReason: STOP_REASON,
+  unattended: UNATTENDED,
   progress: {
     summary: '진행',
     fields: { casesDone: { summary: '끝난 케이스' }, casesTotal: { summary: '전체 케이스' }, percent: { summary: '백분율' }, actionsDone: { summary: '한 액션' } },

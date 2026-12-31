@@ -2,7 +2,7 @@ import type { CaseView, Failure, PastUnverified, RunView, ScreenFlag, Unverified
 import type { ActionRequest, Shot } from '../core/types.js';
 import { button, el, lines, long } from './dom.js';
 import type { Child } from './dom.js';
-import { actionTags, clock, CUT_TEXT, cutShort, dialogText, duringTurn, engineText, failureText, FLAGS, howText, JUDGE, noShotText, PARTLY, passNotes, RESULT, retriedTag, sceneText, STEPS_BY, tally, unverifiedTags, verdictTag, verifyText, whyUnverified } from './labels.js';
+import { actionTags, ANSWERED, clock, CUT_TEXT, cutShort, dialogText, duringTurn, engineText, failureText, FLAGS, howText, JUDGE, noShotText, PARTLY, passNotes, RESULT, retriedTag, sceneText, STEPS_BY, tally, secretsRefused, UNATTENDED, UNCONFIRMED_RUN, unverifiedTags, verdictTag, verifyText, whyUnverified } from './labels.js';
 import type { Tag } from './labels.js';
 import type { Item } from './timeline.js';
 
@@ -102,7 +102,7 @@ export function row(item: Item, o: RowOptions): HTMLElement {
   }
   if (item.kind === 'human') {
     const { turn, index } = item;
-    const answer = turn.outcome === undefined ? '' : turn.outcome === 'done' ? ' 계속' : ' 못 함';
+    const answer = turn.outcome === undefined ? '' : turn.outcome === 'done' ? ' 계속' : ` ${ANSWERED[turn.outcome]}`;
     return el(o.as ?? 'li', { class: 'row human' }, tags([{ text: '사람 차례', tone: 'human' }, item.planned && turn.outcome === 'done' ? { text: STEPS_BY.human, tone: 'wait' } : undefined]),
       el('span', {}, `사람 차례: ${clock(turn.startedAt)}~${turn.endedAt ? clock(turn.endedAt) : ''}${answer}`),
       ...duringTurn(o.view, index).map((t, i) => long(`${key}-during-${i}`, t)), said(lines(`${key}-ask`, turn.ask), item.planned && planLine(turn.step!)));
@@ -155,3 +155,8 @@ export function copyButton(label: string, text: string, key: string): HTMLElemen
     said.textContent = '복사됨';
   }, { key, class: 'small' }), said);
 }
+
+/** 무인 주행이면 화면의 맨 위에 두는 알림 */
+export const unattendedNote = (view: RunView): HTMLElement | false => view.config.unattended === true && el('div', { class: 'unattended' },
+  el('p', { class: 'warn' }, UNATTENDED), view.unconfirmedList && el('p', { class: 'warn' }, UNCONFIRMED_RUN),
+  view.secretsRefused !== undefined && el('p', { class: 'warn' }, secretsRefused(view.secretsRefused)));

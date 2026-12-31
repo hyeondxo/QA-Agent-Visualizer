@@ -8,7 +8,7 @@ import { button, draft, el, fold, lines, long, memo } from './dom.js';
 import type { Child, Section } from './dom.js';
 import { counts, failureText, FLAGS, FLAGS_HINT, OMITTED, PHASE, PRIOR_UNVERIFIED, STOPPED, tally, undecided, verifyText, when } from './labels.js';
 import { app, follow, message, showProblems, top } from './page.js';
-import { copyButton, dot, flagRow, inputText, legend, line, priorFailure, priorUnverified, row, said, summaryTable, tag, tags } from './rows.js';
+import { copyButton, dot, flagRow, inputText, legend, line, priorFailure, priorUnverified, row, said, summaryTable, tag, tags, unattendedNote } from './rows.js';
 import { flat } from './text.js';
 import { scenes, timeline } from './timeline.js';
 
@@ -87,19 +87,22 @@ function coverageBox(c: CoverageReview | undefined, without: WithoutList | undef
   const compared = (change: CoverageReview['change']): Child[] => {
     if (change === undefined) return [el('p', {}, '지난번에 승인한 목록과 견주는 중입니다')];
     if (change === 'failed') return [el('p', { class: 'warn' }, '지난 기록을 읽지 못해 지난번에 승인한 목록과 견주지 못했습니다')];
-    const { since, added, removed, renamed, others, unread, older, newer } = change;
+    const { since, added, removed, renamed, others, unread, older, newer, unattended } = change;
     const fresh = others.filter((o) => o.fresh);
     const told = fresh.length > 0 ? fresh : others;
     const missed = newer > 0 || (since === undefined && older > 0);
     return [
-      c && (since === undefined ? el('p', {}, missed ? '이 이름으로 승인한 목록을 찾지 못했습니다' : '이 이름으로 승인한 목록이 앞의 주행에 없습니다')
+      unattended && el('p', { class: 'warn' }, since === undefined
+        ? '이 이름의 목록은 무인 주행에서만 썼습니다. 사람이 승인한 적이 없어 견주지 않았습니다. 전체 목록을 확인해 주세요'
+        : '견준 주행 뒤에 무인 주행도 이 이름의 목록을 썼습니다. 사람이 승인한 것이 아니어서 견주지 않았습니다'),
+      c && (since === undefined ? el('p', {}, missed ? '이 이름으로 사람이 승인한 목록을 찾지 못했습니다' : '이 이름으로 사람이 승인한 목록이 앞의 주행에 없습니다')
         : line('견준 목록', `${when(since)}에 연 주행에서 승인한 것`)),
       missed && el('p', { class: 'warn' }, since === undefined
         ? `읽지 못한 주행 ${unread}개와 더 오래되어 보지 않은 주행 ${older}개는 견주지 못했습니다. 거기에 승인한 목록이 있었을 수 있습니다`
         : `견준 주행보다 새로운, 읽지 못한 주행 ${newer}개가 있습니다. 더 최근에 승인한 목록이 있었을 수 있습니다`),
       others.length > 0 && el('div', {},
-        el('p', fresh.length > 0 ? { class: 'warn' } : {}, `같은 대상 주소에${fresh.length > 0 ? ', 지난번에 확인하지 않은 다른 이름의' : ' 다른 이름으로 승인한'} 목록 ${told.length}개가 있습니다. 이번 결과는 그 범위에 들어가지 않고, 그 범위의 실패와 안 돌린 케이스는 그대로 남습니다`),
-        el('ul', {}, ...told.map((o, i) => el('li', {}, `${o.name} (케이스 ${o.total}개${o.failed > 0 ? `, 실패 ${o.failed}` : ''}) `, long(`list-other-${i}`, o.title))))),
+        el('p', fresh.length > 0 ? { class: 'warn' } : {}, `같은 대상 주소에${fresh.length > 0 ? ', 지난번에 확인하지 않은 다른 이름의' : ' 다른 이름의'} 목록 ${told.length}개가 있습니다. 이번 결과는 그 범위에 들어가지 않고, 그 범위의 실패와 안 돌린 케이스는 그대로 남습니다`),
+        el('ul', {}, ...told.map((o, i) => el('li', {}, `${o.name} (${o.unattended ? '무인 주행에서만 씀, ' : ''}케이스 ${o.total}개${o.failed > 0 ? `, 실패 ${o.failed}` : ''}) `, long(`list-other-${i}`, o.title))))),
       cases('list-removed', '뺀 케이스', removed), cases('list-renamed', '제목이 바뀐 케이스', renamed), cases('list-added', '더한 케이스', added),
       c && since !== undefined && !missed && added.length + removed.length + renamed.length === 0 && el('p', {}, '케이스는 지난번에 승인한 목록과 같습니다'),
       !missed && unread + older > 0 && el('p', { class: 'hint' }, `읽지 못한 주행 ${unread}개와 더 오래되어 보지 않은 주행 ${older}개는 견주지 못했습니다.`),
@@ -177,7 +180,7 @@ function approval(view: UiState, plan: PendingPlan): Section[] {
         before && el('p', { class: 'warn swapped' }, '읽는 사이에 계획서가 바뀌었습니다. 맨 위에서 달라진 것을 확인해 주세요.'),
         before && button('바뀐 계획서를 확인했습니다', confirm, { key: `seen-${revision}`, settle: true }),
         list === 'reading' && el('p', { class: 'hint' }, '범위 목록을 지난번에 승인한 것과 견주는 중입니다. 다 견주면 승인할 수 있습니다.'),
-        list === 'confirm' && el('p', { class: 'warn swapped' }, '지난번에 승인한 범위 목록과 달라졌거나, 다 견주지 못했거나, 아직 확인하지 않은 다른 이름의 목록이 있습니다. 위의 "테스트 범위 목록"에서 확인해 주세요.'),
+        list === 'confirm' && el('p', { class: 'warn swapped' }, '지난번에 승인한 범위 목록과 달라졌거나, 다 견주지 못했거나, 무인 주행에서만 쓴 목록이거나, 아직 확인하지 않은 다른 이름의 목록이 있습니다. 위의 "테스트 범위 목록"에서 확인해 주세요.'),
         list === 'confirm' && button(view.coverage ? '달라진 범위 목록을 확인했습니다' : '범위 목록 없이 도는 것을 확인했습니다', confirmList, { key: `list-seen-${revision}`, settle: true }),
         button('승인', () => post('approve', { revision }), { key: `approve-${revision}`, class: 'approve', disabled: before !== undefined || list !== undefined, settle: true }),
         memo(`return-${revision}`, '되돌려 보낼 때의 메모'),
@@ -334,6 +337,9 @@ function ending(view: UiState): Section {
       ] : phase === 'stopped' ? [
         el('p', { class: 'say' }, '멈췄습니다. 이 주행은 다시 이어 갈 수 없습니다'),
         stopReason && el('p', {}, STOPPED[stopReason]),
+      ] : view.config.unattended ? [
+        el('p', {}, '무인 주행이라 도구가 마무리했습니다.'),
+        left > 0 && el('p', { class: 'warn' }, `사람이 판단할 기대 결과 ${left}건은 판단하지 않은 채 판단 대기로 남았습니다`),
       ] : [el('p', {}, '마무리했습니다.')]),
       reportPath !== undefined && line('보고서', long('report', reportPath)),
       agentNote !== undefined && said(long('note', agentNote)),
@@ -345,7 +351,7 @@ function ending(view: UiState): Section {
 function pinnedOf(view: UiState): Section[] {
   const { phase } = view;
   const planning = phase === 'awaiting_plan' || phase === 'awaiting_approval';
-  return [heading(view.config.name, phase), ...(phase === 'finalized' || phase === 'stopped' ? [] : [controls(phase)]), ...(planning ? [] : [overview(view)])];
+  return [...(view.config.unattended ? [{ key: 'unattended', data: [view.unconfirmedList, view.secretsRefused], build: () => unattendedNote(view) as HTMLElement }] : []), heading(view.config.name, phase), ...(phase === 'finalized' || phase === 'stopped' ? [] : [controls(phase)]), ...(planning ? [] : [overview(view)])];
 }
 
 function sectionsOf(view: UiState): Section[] {

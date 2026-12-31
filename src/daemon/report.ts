@@ -13,6 +13,8 @@ export interface ReportInfo {
   name: string;
   phase: Phase;
   stopReason?: StopReason;
+  /** 사람 없이 돈 주행 */
+  unattended?: true;
   /** 마무리했거나 멈춰서 더 바뀌지 않음 */
   ended: boolean;
   /** 주행의 기록과 그림이 든 폴더 */

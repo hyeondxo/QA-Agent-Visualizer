@@ -281,7 +281,7 @@ describe('승인 화면의 테스트 범위 목록', () => {
   it('이름, 수, 전체 목록, 목록에 없는 케이스, 제목이 다른 케이스가 보인다. 처음 쓰는 이름이면 바로 승인할 수 있다', async () => {
     const s = await start(coverage);
     await s.submit(plan);
-    for (const text of ['테스트 범위 목록', 'maple', '목록 maple', '영역 2개, 케이스 5개', '5개 가운데 2개', '목록에 없는 케이스 1개', '목록과 제목이 다른 케이스 1개', '이 이름으로 승인한 목록이 앞의 주행에 없습니다']) await shows(s.page, text);
+    for (const text of ['테스트 범위 목록', 'maple', '목록 maple', '영역 2개, 케이스 5개', '5개 가운데 2개', '목록에 없는 케이스 1개', '목록과 제목이 다른 케이스 1개', '이 이름으로 사람이 승인한 목록이 앞의 주행에 없습니다']) await shows(s.page, text);
     expect(await body(s.page)).not.toContain('메모 지우기');
     await s.page.getByText('전체 목록 보기').click();
     await shows(s.page, '[5] 메모 지우기');
@@ -385,7 +385,7 @@ describe('승인 화면의 테스트 범위 목록', () => {
     writeRun(ago(2), [...approve(planOf(kase('1'))), ...did('1', 'fail'), ...DONE], { coverage: listOf('oak', ['1', '2']) });
     const s = await start(list);
     await s.submit(plan);
-    await shows(s.page, '같은 대상 주소에 다른 이름으로 승인한 목록 1개');
+    await shows(s.page, '같은 대상 주소에 다른 이름의 목록 1개');
     await shows(s.page, '이번 결과는 그 범위에 들어가지 않고');
     await shows(s.page, 'oak (케이스 2개, 실패 1)');
     await expect.poll(() => approveButton(s.page).isEnabled()).toBe(true);

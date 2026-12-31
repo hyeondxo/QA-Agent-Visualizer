@@ -50,7 +50,7 @@ export function parseArgs(argv: string[]): Parsed {
     }
     const name = arg.slice(2);
     const option = Object.hasOwn(command.options ?? {}, name) ? command.options![name]! : fail('모르는 옵션이 있습니다');
-    const value = rest[++i];
+    const value = option.value === undefined ? '' : rest[++i];
     if (value === undefined || isOption(value)) return fail(`--${name} 뒤에 값이 있어야 합니다`);
     const before = values.get(name) ?? [];
     if (before.length > 0 && !option.repeat) fail(`--${name}은(는) 한 번만 쓸 수 있습니다`);

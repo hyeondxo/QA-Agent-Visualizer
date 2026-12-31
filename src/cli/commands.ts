@@ -3,8 +3,8 @@ import { REPLIES } from './replies.js';
 import type { ReplyFields } from './replies.js';
 
 export interface Option {
-  /** 도움말에 보일 값의 이름 */
-  value: string;
+  /** 도움말에 보일 값의 이름. 없으면 값 없이 적는 옵션이다 */
+  value?: string;
   summary: string;
   required?: true;
   /** 여러 번 쓸 수 있음 */
@@ -35,11 +35,13 @@ export const AGENT_COMMANDS: readonly Command[] = [
     options: {
       name: { value: '이름', summary: '주행의 이름', required: true },
       hosts: { value: 'a,b', summary: '창이 갈 수 있는 호스트 이름(쉼표로 나눔. 예: app.example.com,*.example.org)', required: true },
-      profile: { value: '이름', summary: '로그인을 이어 쓸 브라우저 프로필', required: true },
+      profile: { value: '이름', summary: '로그인을 이어 쓸 브라우저 프로필. 무인 주행은 같은 이름이어도 따로 쓴다', required: true },
       account: { value: '이름', summary: '쓰는 계정의 이름', repeat: true },
       notion: { value: '주소', summary: '보고서를 적을 노션 페이지(https). 주행을 연 뒤에는 바꿀 수 없다' },
       'upload-dir': { value: '폴더', summary: '올릴 수 있는 파일이 든 폴더. 없으면 파일을 올릴 수 없다' },
       coverage: { value: '파일', summary: '테스트 범위 목록(JSON). 사람이 승인 화면에서 함께 본다. 내용만 기록하고, 주행을 연 뒤에는 바꿀 수 없다' },
+      unattended: { summary: '사람 없이 도는 주행. 사람이 분명히 시켰을 때만 쓰고, 사람이 켜 두어야 열린다. 도구가 계획서를 바로 승인하고 qav done에서 마무리한다. 이 컴퓨터의 주소(127.0.0.1, [::1], localhost)로만 가고, 비밀값과 파일 올리기는 쓸 수 없다' },
+      headless: { summary: '브라우저와 패널의 창을 띄우지 않는다. --unattended와 함께만 쓴다' },
     },
   },
   { name: 'plan submit', argument: '계획서.json', summary: '계획서를 내고 사람의 승인을 청한다' },
@@ -88,7 +90,7 @@ export const AGENT_COMMANDS: readonly Command[] = [
   { name: 'human', argument: '해 줄 일', summary: '사람에게 일을 청하고 답(done, cannot)을 기다린다', options: { ...stepOf('사람이 하는'), timeout: TIMEOUT } },
   {
     name: 'done',
-    summary: '다 돌았다고 알리고, 사람이 마무리할 때까지 기다린 뒤 보고서의 자리를 돌려준다',
+    summary: '다 돌았다고 알리고, 사람이 마무리할 때까지 기다린 뒤 보고서의 자리를 돌려준다. 무인 주행이면 도구가 바로 마무리하고, 승인된 계획이 없으면 닫기만 한다',
     options: { note: { value: '글', summary: '더 못 간 까닭 같은 메모' }, timeout: TIMEOUT },
   },
   { name: 'status', summary: '상태를 본다. state는 no_daemon, no_run, active(도는 주행), ended(끝난 주행)' },
@@ -105,8 +107,9 @@ export const HUMAN_COMMANDS: readonly Command[] = [
   },
   { name: 'secret list', summary: '등록한 이름과 넣을 사이트를 본다. 값은 보이지 않는다' },
   { name: 'secret rm', argument: '이름', summary: '비밀값을 지운다' },
+  { name: 'unattended', argument: 'on|off', summary: '에이전트가 사람 없이 도는 주행(start --unattended)을 열 수 있는지 정한다. 처음에는 꺼져 있다. 사람이 주행을 멈춘 뒤에 다시 on을 실행하면 무인 주행을 또 열 수 있다. 꺼도 이미 도는 주행은 멈추지 않는다' },
   { name: 'panel', summary: '닫은 패널을 다시 연다' },
-  { name: 'profile reset', argument: '이름', summary: '브라우저 프로필을 지워 로그인을 처음으로 되돌린다' },
+  { name: 'profile reset', argument: '이름', summary: '브라우저 프로필을 지워 로그인을 처음으로 되돌린다. 같은 이름의 무인 주행 프로필도 지운다' },
   { name: 'demo', summary: '연습용 사이트를 띄운다. Ctrl+C로 끝낸다' },
   { name: 'stop-daemon', summary: '뒤에서 도는 프로그램과 브라우저를 닫는다' },
 ];
@@ -134,7 +137,7 @@ export const ERROR_CODES: Readonly<Record<CliErrorCode, string>> = {
   bad_request: '요청의 내용이 틀림',
   busy: '앞의 명령이 끝나지 않았거나 사람 차례임',
   stale: '화면이 바뀌어 요소 번호가 낡음. snapshot을 다시 한다',
-  host: '대상 주소 목록 밖으로 가거나 목록 밖의 탭이나 틀을 쓰려다 막힘',
+  host: '대상 주소 목록 밖으로 가거나 목록 밖의 탭이나 틀을 쓰려다 막힘. 무인 주행에서는 새 창으로 보내는 폼도 막힌다',
   secret_site: '비밀값을 넣어도 되는 사이트가 아님',
   wrong_element: '그 요소에는 할 수 없는 액션이라 하지 않음. 케이스의 실패로 남지 않는다',
   bad_value: '그 칸에 넣을 수 없는 값이라 하지 않음. 케이스의 실패로 남지 않는다',
@@ -146,6 +149,7 @@ export const ERROR_CODES: Readonly<Record<CliErrorCode, string>> = {
   engine: '브라우저에서 오류가 남',
   no_view: '사람의 화면에 보일 상태를 만들지 못해 새 일을 받지 않음. 사람에게 알린다',
   run_full: '이 주행의 기록이 상한에 닿음. qav done으로 끝내고 새 주행에서 이어 간다',
+  unattended: '무인 주행에서는 할 수 없는 일이거나, 무인 주행이 꺼져 있거나, 사람이 주행을 멈춘 뒤라 무인 주행을 열 수 없음',
   too_large: '보낸 것이 너무 큼',
   unauthorized: '열쇠값이 맞지 않음. 다른 데몬이 돌고 있을 수 있다',
   forbidden: '이 도구가 보낸 요청이 아님',
@@ -156,7 +160,7 @@ export const ERROR_CODES: Readonly<Record<CliErrorCode, string>> = {
 /** 명령 하나의 사용법 한 줄 */
 export function usage(c: Command): string {
   const options = Object.entries(c.options ?? {}).map(([name, o]) => {
-    const shown = `--${name} <${o.value}>`;
+    const shown = o.value === undefined ? `--${name}` : `--${name} <${o.value}>`;
     return `${o.required ? shown : `[${shown}]`}${o.repeat ? '...' : ''}`;
   });
   return ['qav', c.name, ...(c.argument ? [`<${c.argument}>`] : []), ...options].join(' ');

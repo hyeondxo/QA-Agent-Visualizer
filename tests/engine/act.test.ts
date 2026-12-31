@@ -206,6 +206,34 @@ describe('올리기', () => {
     await Promise.all([expect(working).rejects.toThrow(StoppedError), expect.poll(() => active().title(), { interval: 10 }).toBe('눌림').then(() => abort.abort())]);
   });
 
+  it('목록 안의 틀에만 입력하라고 하면, 목록 밖의 틀은 누르지도 넣지도 못하고 초점이 거기 있으면 글쇠도 보내지 않는다', async () => {
+    const outside = await startOutside();
+    await edit(`<input aria-label="바깥 아닌 칸"><iframe src="${outside.url}/x"></iframe>`);
+    await expect.poll(text).toContain('바깥 화면');
+    const frame = active().frames()[1]!;
+    await frame.evaluate(() => {
+      document.body.innerHTML = '<input aria-label="틀 안의 칸"><button>틀 안의 버튼</button>';
+      document.querySelector('button')!.onclick = () => void (document.title = '눌림');
+      document.onkeydown = () => void (document.title = '글쇠');
+    });
+    const listedFramesOnly = true as const;
+    const field = (await find('textbox', '틀 안의 칸')).ref;
+    for (const req of [{ kind: 'click', ref: (await find('button', '틀 안의 버튼')).ref }, { kind: 'fill', ref: field, text: '글' }, { kind: 'press', ref: field, key: 'a' }] as const) {
+      await expect(perform(req, { listedFramesOnly }), req.kind).rejects.toEqual(kind('outside'));
+    }
+    await frame.locator('input').focus();
+    await expect(perform({ kind: 'press', key: 'a' }, { listedFramesOnly })).rejects.toEqual(kind('outside'));
+    expect([await frame.title(), await frame.locator('input').inputValue()]).toEqual(['', '']);
+    // 목록 안의 칸은 되고, 그런 말이 없으면 틀 안도 지금처럼 된다
+    const own = (await find('textbox', '바깥 아닌 칸')).ref;
+    await perform({ kind: 'fill', ref: own, text: '글' }, { listedFramesOnly });
+    await perform({ kind: 'press', key: 'a' }, { listedFramesOnly });
+    expect(await active().locator('input').inputValue()).toBe('글a');
+    await perform({ kind: 'click', ref: (await find('button', '틀 안의 버튼')).ref });
+    expect(await frame.title()).toBe('눌림');
+    outside.close();
+  });
+
   it('목록 밖의 틀이 연 고르는 창에는 파일을 넘기지 않는다', async () => {
     const outside = await startOutside();
     await edit(`<button>파일</button><iframe src="${outside.url}/x"></iframe>`);

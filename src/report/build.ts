@@ -4,7 +4,7 @@ import type { Redactor } from '../core/redact.js';
 import type { CaseView, EngineFailure, ExpectationView, RunView, Unverified } from '../core/state.js';
 import type { Shot } from '../core/types.js';
 import { cleanUrlsIn } from '../core/urls.js';
-import { actionTags, caseTags, clock, CUT_TEXT, duringTurn, engineText, failureText, FLAGS, FLAGS_HINT, JUDGE, leftUnverified, noShotText, OMITTED, PARTLY, passNotes, PRIOR_UNVERIFIED, readNote, RESULT, retriedTag, sceneText, sinceScene, STEPS_BY, stepsBy, STOPPED, tally, UNDONE, undoneSteps, unverifiedText, verdictTag, verifyText, when, whyUnverified } from '../ui/labels.js';
+import { actionTags, ANSWERED, caseTags, clock, CUT_TEXT, duringTurn, engineText, failureText, FLAGS, FLAGS_HINT, JUDGE, leftUnverified, NOT_JUDGED, noShotText, OMITTED, PARTLY, passNotes, PRIOR_UNVERIFIED, readNote, RESULT, retriedTag, sceneText, sinceScene, STEPS_BY, stepsBy, STOPPED, tally, secretsRefused, UNATTENDED, UNCONFIRMED_RUN, UNDONE, undoneSteps, unverifiedText, verdictTag, verifyText, when, whyUnverified } from '../ui/labels.js';
 import { flat } from '../ui/text.js';
 import { plain, short } from './markdown.js';
 import { withoutHome } from './paths.js';
@@ -49,6 +49,7 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
       ...(x.verdict === 'fail' && x.verify !== 'human' ? [`  - 기대: ${text(verifyText(x))}`] : []),
       ...(x.verdict === 'fail' && x.actual !== undefined ? [`  - 실제: ${text(x.actual)}`] : []),
       ...(x.verdict ? [] : trouble(view.engineFailures.filter((f) => f.caseId === c.id && f.index === index)).map((t) => `  - ${t}`)),
+      ...(view.config.unattended && x.verify === 'human' && !x.verdict ? [`  - ${NOT_JUDGED}`] : []),
       ...(x.textClipped ? [`  - ${CUT_TEXT}. 맞은 글: ${text(x.actual ?? '')}`] : []),
       ...(x.unverified ?? []).map((u, i, all) => `  - ${leftUnverified(x) && i === all.length - 1 ? '' : u.cause ? '도구가 확인하지 못한 적이 있음. ' : '미확인으로 남긴 적이 있음. '}${why(u)}`),
       ...(x.reason !== undefined ? [`  - ${x.judge === 'human' ? '메모' : '이유'}: ${text(x.reason)}`] : []),
@@ -89,6 +90,7 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
   const lines = [
     `# ${text(view.config.name)} (${when(view.startedAt)})`,
     '',
+    ...(view.config.unattended ? [`**${UNATTENDED}**`, '', ...(view.unconfirmedList ? [`${UNCONFIRMED_RUN}.`, ''] : []), ...(view.secretsRefused === undefined ? [] : [`${secretsRefused(view.secretsRefused)}.`, ''])] : []),
     ...(stopped ? [`**중단됨**: ${STOPPED[view.stopReason ?? 'person']}. 여기까지의 결과입니다.`, ''] : []),
     ...table([
       ...n.results,
@@ -143,7 +145,7 @@ export async function buildReport(view: RunView, redactor: Redactor, runDir: str
   for (const c of view.removedCases) removed.push(...await notable(c, Infinity));
   if (removed.length) lines.push('', '## 빠진 케이스의 액션', '', ...removed);
   if (view.humanTurns.length) {
-    lines.push('', '## 사람 차례', '', ...await gather(view.humanTurns, (t, i) => [`- ${clock(t.startedAt)}~${t.endedAt ? clock(t.endedAt) : ''} ${text(t.ask)}`, ...(t.caseId === undefined ? [] : [`  - ${text(`[${t.caseId}]`)}의 계획 ${t.step! + 1}번: ${t.outcome === undefined ? '답하지 않음' : t.outcome === 'done' ? '사람이 함' : '못 함'}`]), ...duringTurn(view, i).map((d) => `  - ${text(d)}`)]));
+    lines.push('', '## 사람 차례', '', ...await gather(view.humanTurns, (t, i) => [`- ${clock(t.startedAt)}~${t.endedAt ? clock(t.endedAt) : ''} ${text(t.ask)}`, ...(t.caseId === undefined ? [] : [`  - ${text(`[${t.caseId}]`)}의 계획 ${t.step! + 1}번: ${t.outcome === undefined ? '답하지 않음' : ANSWERED[t.outcome]}`]), ...(t.outcome === 'absent' && t.caseId === undefined ? [`  - ${ANSWERED.absent}`] : []), ...duringTurn(view, i).map((d) => `  - ${text(d)}`)]));
   }
   // 보고서는 다른 곳에 옮겨 적는 글이므로 이 컴퓨터의 경로를 적지 않는다
   lines.push('', '---', '', `주행 번호: ${view.runId}`, '');

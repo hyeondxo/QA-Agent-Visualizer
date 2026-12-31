@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "qav",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "QA 에이전트가 qav 명령으로 브라우저를 몰고, 사람이 옆 패널에서 승인하고 지켜보며 멈추게 하는 지침",
   "author": { "name": "QA-Agent-Visualizer contributors" },
   "homepage": "https://github.com/hyeondxo/QA-Agent-Visualizer",

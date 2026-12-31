@@ -52,6 +52,8 @@ npm install -g 'git+https://github.com/hyeondxo/QA-Agent-Visualizer.git#<40자 �
 - 처음 한 번 자기 터미널에서 비밀값을 등록합니다: `qav secret set <이름> --host <호스트>`. 값은 따로 묻고 화면에 보이지 않습니다. 에이전트에게는 이름만 알려 줍니다.
 - **주행마다 패널의 "승인하는 범위"를 봅니다.** 대상 주소, 올릴 파일의 폴더, 보고서를 적을 노션 페이지, 프로필, 테스트 범위 목록은 에이전트가 `qav start`에 적습니다. 노션 페이지는 내가 준 주소와 글자까지 같은지, 주지 않았으면 "없음"인지 봅니다. 범위 목록은 빠진 케이스가 없는지 봅니다. 여기서 승인한 목록이 모아 보기의 범위가 됩니다. 아래의 허용 설정을 넣으면 셸이 그것을 묻지 않으므로, 사람이 확인할 곳은 승인 화면의 이 자리뿐입니다.
 
+- **사람 없이 도는 주행을 허락할지 정합니다.** 처음에는 꺼져 있습니다. 자기 터미널에서 `qav unattended on`을 실행하면 에이전트가 `qav start --unattended`로 이 컴퓨터에서 도는 서버를 승인 없이 시험할 수 있습니다. `--unattended`는 `qav start`의 옵션이라 아래 허용 설정으로는 막지 못하므로, 쓰지 않을 때는 `qav unattended off`로 꺼 두세요. 데이터 폴더(`QAV_HOME`)를 나눠 쓰면 켜고 끄는 것도 폴더마다 따로입니다. 무인 주행의 결과에는 어디서나 표시가 붙습니다. 판단 대기로 남은 것은 마무리된 뒤라 판단할 수 없으므로, 필요하면 사람이 승인하는 주행으로 다시 돕니다.
+
 연습해 보려면 다음을 등록합니다. 값은 지어낸 8자 이상이면 됩니다.
 
 ```sh
@@ -114,6 +116,7 @@ claude plugin update qav@qa-agent-visualizer
     ],
     "deny": [
       "Bash(qav secret *)",
+      "Bash(qav unattended *)",
       "Bash(qav panel *)",
       "Bash(qav profile *)",
       "Bash(qav demo *)",
@@ -176,7 +179,7 @@ prefix_rule(
     justification = "QA 주행 도구의 에이전트용 명령",
 )
 prefix_rule(
-    pattern = ["qav", ["secret", "profile", "demo", "stop-daemon", "panel"]],
+    pattern = ["qav", ["secret", "profile", "demo", "stop-daemon", "panel", "unattended"]],
     decision = "forbidden",
     justification = "사람이 자기 터미널에서 쓰는 명령입니다. 사람에게 부탁하세요",
 )
@@ -211,6 +214,7 @@ Claude Code나 Codex를 감싼 환경은 위를 그대로 따릅니다. [Agent S
 | 저장소를 받아 빌드하고 `npm install -g .`로 거는 설치 | 확인함(Node 26, npm 11. 저장소의 사본과 임시 전역 폴더에서 `qav`가 주행을 엶) |
 | Git 주소에서 바로 설치 | 확인되지 않음 |
 | 지침의 명령으로 본보기 계획서를 연습용 사이트에서 끝까지 도는지 | 확인함(자동 시험, 보이지 않는 Chromium. 승인과 판단은 시험이 화면의 버튼을 누름) |
+| 본보기 계획서를 사람 없이(`--unattended --headless`) 끝까지 도는지 | 확인함(자동 시험, 보이지 않는 Chromium. 비밀값이 드는 로그인 케이스는 막혀 미확인으로 남음) |
 | 플러그인과 마켓플레이스의 선언 | Claude Code 2.1.356의 `claude plugin validate --strict` 통과 |
 | Claude Code에 실제로 설치해 스킬이 보이고 불리는지 | 확인되지 않음 |
 | Codex에 실제로 실어 스킬이 보이고 불리는지, 플러그인으로 설치되는지 | 확인되지 않음. Codex 문서의 원문과 0.177.4의 도움말만 대조함 |

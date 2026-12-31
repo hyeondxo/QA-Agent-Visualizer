@@ -4,6 +4,7 @@ import { request } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homeDir } from '../core/paths.js';
+import { version } from '../core/version.js';
 import { AGENT_HEADER } from '../daemon/auth.js';
 import { daemonEnv } from '../daemon/env.js';
 import { alive, daemonFile, lockFile } from '../daemon/info.js';
@@ -16,6 +17,9 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 
 /** 도는 데몬과 이야기한다. 오래 걸리는 액션이 있어 응답을 기다리는 시간에 상한을 두지 않는다 */
 export class Client {
+  /** 도는 데몬이 이 명령과 다른 판임 */
+  private otherVersion = false;
+
   private constructor(readonly info: DaemonInfo) {}
 
   /** 도는 데몬이 없으면 undefined */
@@ -31,6 +35,7 @@ export class Client {
     const client = new Client(info);
     // 번호가 다른 프로세스에 다시 쓰였을 수 있어, 답하는 것이 그 데몬인지 본다
     const seen = await client.call('GET', 'ping').catch(() => undefined);
+    client.otherVersion = seen?.version !== version();
     return seen?.pid === info.pid ? client : undefined;
   }
 
@@ -52,7 +57,9 @@ export class Client {
               const reply = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
               if (res.statusCode === 200) return resolve(reply);
               const { code, message, ...rest } = reply;
-              reject(new CliError(String(code), String(message), rest));
+              // 옛 데몬은 새 옵션을 모르는 값이라고 거절한다. 명령을 고쳐서는 풀리지 않는다
+              const old = this.otherVersion && (code === 'bad_request' || code === 'not_found');
+              reject(new CliError(String(code), `${String(message)}${old ? '. 돌고 있는 도구가 이 명령과 다른 판이라 그럴 수 있습니다. 사람이 자기 터미널에서 qav stop-daemon을 실행한 뒤 다시 불러야 합니다' : ''}`, rest));
             } catch {
               lost();
             }

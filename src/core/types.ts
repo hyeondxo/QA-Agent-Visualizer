@@ -40,6 +40,10 @@ export interface RunConfig {
   /** 올릴 수 있는 파일이 든 폴더(실제 경로). 없으면 파일을 올릴 수 없다 */
   uploadDir?: string;
   coverage?: CoverageList;
+  /** 사람 없이 도는 주행. 도구가 계획서를 승인하고 마무리한다 */
+  unattended?: true;
+  /** 대상 브라우저를 창 없이 띄우고 패널도 열지 않는다. 무인 주행에서만 쓴다 */
+  headless?: true;
 }
 
 export type Verdict = 'pass' | 'fail';
@@ -98,16 +102,16 @@ export type BlockReason = 'stopped' | 'host' | 'not_approved' | 'stale' | 'cance
 /** 입력이 나가기 전에 드러난 에이전트의 조작 실수. 사이트의 실패가 아니다 */
 export type ActionMistake = 'wrong_element' | 'bad_value' | 'no_tab';
 
-/** 사람이 누르지 않았는데 주행이 멈춘 까닭 */
-export type StopReason = 'browser_closed' | 'restarted' | 'launch_failed';
+/** 사람이 누르지 않았는데 주행이 멈춘 까닭. no_plan은 승인된 계획 없이 에이전트가 무인 주행을 끝낸 것이고, secret_refused는 비밀값이 든 글을 거듭 거절해 도구가 무인 주행을 닫은 것이다 */
+export type StopReason = 'browser_closed' | 'restarted' | 'launch_failed' | 'no_plan' | 'secret_refused';
 
 /** 사건의 내용. 기록할 때 시각(at)이 붙는다 */
 export type RunEventBody =
   | { type: 'run_started'; runId: string; config: RunConfig }
   | { type: 'plan_submitted'; plan: Plan; revision: number }
-  | { type: 'plan_rejected' } // 모양이 틀려 받지 않은 제출. 횟수를 세는 데 쓴다
+  | { type: 'plan_rejected'; secret?: true } // 받지 않은 제출. 횟수를 세는 데 쓴다. secret이면 등록된 비밀값이 들어 있던 것이다
   | { type: 'plan_returned'; memo: string }
-  | { type: 'plan_approved'; revision: number }
+  | { type: 'plan_approved'; revision: number; by?: 'tool'; listUnconfirmed?: true } // by가 tool이면 무인 주행이라 도구가 승인한 것이고, listUnconfirmed는 범위 목록의 확인을 묻지 않고 지나간 것이다
   | { type: 'action_requested'; actionId: string; request: ActionRequest }
   | ({ type: 'action_done'; actionId: string; ok: boolean; error?: string; detail?: string; timedOut?: true; valueMatched?: false; url: string } & Shot) // error는 에이전트도 보는 정해진 문구, detail은 가린 원문, valueMatched는 칸에 든 값이 넣은 글과 다름
   | { type: 'action_blocked'; actionId: string; reason: BlockReason; inputSent?: true; detail?: string } // inputSent는 입력의 결과로 생긴 이동이 막힌 것
@@ -115,6 +119,7 @@ export type RunEventBody =
   | ({ type: 'check_done'; caseId: string; index: number; verdict: Verdict; judge: Judge; actual?: string; gaps?: number[]; reason?: string; textClipped?: true } & Shot) // gaps는 붙은 글 actual에서 화면에 떨어져 보이는 자리, textClipped는 맞은 글이 화면에서 줄임표로 잘려 보인 것
   | { type: 'check_unverified'; caseId: string; index: number; reason?: string; cause?: Unseen } // 판정이 아니다. reason이면 에이전트가 미확인으로 남긴 것이고, cause면 프로그램이 견줄 수 없었던 것이다
   | ({ type: 'scene_captured'; caseId: string; index: number } & SceneShot)
+  | { type: 'secret_refused'; caseId: string; named?: true } // 무인 주행에서 비밀값을 넣으려 해 거절함. 값은 남기지 않는다. named면 이름으로 시킨 것이고, 없으면 글에 등록된 값이 들어 있던 것이다
   | { type: 'step_read'; caseId: string; step: number; truncated?: true } // 에이전트가 이 줄을 화면을 읽는 것으로 했다고 남김
   | { type: 'screen_flagged'; caseId: string; text: string; url: string; frame?: string; typed?: true } // 화면에 에이전트에게 하는 지시처럼 보이는 글이 있다고 에이전트가 알림. 따랐는지는 알 수 없다. typed는 도구가 옮긴 것이 아니라 에이전트가 적은 글
   | { type: 'navigation_blocked'; url: string }
@@ -125,11 +130,12 @@ export type RunEventBody =
   | { type: 'case_ended'; caseId: string }
   | { type: 'human_requested'; ask: string; caseId?: string; step?: number } // 계획 줄을 사람이 하는 것이면 그 줄
   | { type: 'human_done'; outcome: 'done' | 'cannot'; url: string }
+  | { type: 'human_absent'; ask: string; caseId?: string; step?: number } // 무인 주행에서 사람에게 청한 것. 사람이 없다고 바로 답했다
   | { type: 'paused' }
   | { type: 'resumed' }
-  | { type: 'stopped'; reason?: StopReason }
+  | { type: 'stopped'; reason?: StopReason; note?: string } // note는 no_plan일 때 에이전트가 적은 메모(가린 것)
   | { type: 'agent_done'; note?: string }
-  | { type: 'finalized' };
+  | { type: 'finalized'; by?: 'tool' }; // by가 tool이면 무인 주행이라 도구가 마무리한 것
 
 export type RunEvent = { at: string } & RunEventBody;
 
